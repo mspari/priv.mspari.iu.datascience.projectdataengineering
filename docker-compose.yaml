@@ -1,14 +1,16 @@
 name: projectdataengineering-dlmdsede02
 
 services:
-  # https://hub.docker.com/r/apache/kafka
+
+  # message broker
   kafka:
+    # https://hub.docker.com/r/apache/kafka
     image: apache/kafka:4.4.0
     container_name: kafka
     environment:
       # generated using docker run --rm apache/kafka:4.4.0 /opt/kafka/bin/kafka-storage.sh random-uuid
       CLUSTER_ID: NgCEc67wR5CV6tNkKcFHRw
-      # once one KAFKA_ param is set, all need to be set
+      # once one KAFKA_ param is set, defaults are disabled
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
@@ -23,9 +25,13 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       # disable automatic creation of topics, i.e. when having typos
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # retention of 35 days, each 24 hours
+      KAFKA_LOG_RETENTION_HOURS: 840
     volumes:
       # mount the volume at the log dir, so messages survive "docker compose down"
-      - kafka-data:/var/lib/kafka/data
+      - type: volume
+        source: kafka-data
+        target: /var/lib/kafka/data
     healthcheck:
       # kafka is considered healthy if it can list the topics
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1"]
@@ -33,6 +39,23 @@ services:
       timeout: 15s
       retries: 10
       start_period: 10s
+
+  # init kafka once it's healthy (one-shot)
+  kafka-init:
+    image: apache/kafka:4.4.0
+    container_name: kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+    volumes:
+      # mount init-file, but read-only
+      - type: bind
+        source: ./kafka/kafka-init.sh
+        target: /init/kafka-init.sh
+        read_only: true
+    entrypoint: ["bash", "/init/kafka-init.sh"]
+
 
 # named volumes: managed by Docker, outside the containers
 volumes:
