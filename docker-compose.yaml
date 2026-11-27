@@ -56,6 +56,24 @@ services:
         read_only: true
     entrypoint: ["bash", "/init/kafka-init.sh"]
 
+  # web ui for kafka (debugging)
+  kafka-ui:
+    # https://github.com/kafbat/kafka-ui
+    image: kafbat/kafka-ui:v1.5.0
+    container_name: kafka-ui
+    depends_on:
+      kafka:
+        condition: service_healthy
+    ports:
+      # allow reaching via local machine
+      - target: 8080
+        published: 8091
+        host_ip: 127.0.0.1
+        protocol: tcp
+    environment:
+      KAFKA_CLUSTERS_0_NAME: projectdataengineering-dlmdsede02
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_READONLY: "true"
 
 # named volumes: managed by Docker, outside the containers
 volumes:
