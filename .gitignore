@@ -1,2 +1,4 @@
 
 .DS_Store
+
+ingest/flights/__pycache__/
