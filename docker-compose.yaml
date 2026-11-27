@@ -8,6 +8,7 @@ services:
     environment:
       # generated using docker run --rm apache/kafka:4.4.0 /opt/kafka/bin/kafka-storage.sh random-uuid
       CLUSTER_ID: NgCEc67wR5CV6tNkKcFHRw
+      # once one KAFKA_ param is set, all need to be set
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
@@ -20,10 +21,18 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # disable automatic creation of topics, i.e. when having typos
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-    # mount the volume at the log dir, so messages survive "docker compose down"
     volumes:
+      # mount the volume at the log dir, so messages survive "docker compose down"
       - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      # kafka is considered healthy if it can list the topics
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 15s
+      retries: 10
+      start_period: 10s
 
 # named volumes: managed by Docker, outside the containers
 volumes:
