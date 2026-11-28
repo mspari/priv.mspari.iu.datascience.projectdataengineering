@@ -1,16 +1,15 @@
 # goal: ingest one month of flights to kafka
 # executed by: TODO
-import json
 import re
 import sys
 import os
 from dataclasses import dataclass
-from os import EX_IOERR
 
 from dotenv import load_dotenv
 import pandas as pd
 import pyarrow.parquet as pq
 from kafka import KafkaProducer
+from kafka.serializer import DefaultSerializer, JsonSerializer
 
 RELEVANT_COLUMNS = [
     "FlightDate",
@@ -47,6 +46,10 @@ class EnvConfig:
 class SendResult:
     rows: int
     failed: list
+
+
+class UsageError(ValueError):
+    pass
 
 
 # validate contents from .env file
@@ -86,10 +89,10 @@ def validate_env() -> EnvConfig:
 # read path from command line
 def read_path_from_cli(data_dir: str) -> str:
     if len(sys.argv) != 2:
-        raise TypeError("invalid number of arguments! usage: python ingest-flights.py <path-to-parquet-file>")
+        raise UsageError("invalid number of arguments! usage: python ingest-flights.py YYYY-MM")
 
     if not re.fullmatch(r"\d{4}-\d{2}", sys.argv[1]):
-        raise ValueError("invalid argument! usage: python ingest-flights.py <path-to-parquet-file>")
+        raise UsageError("invalid argument! usage: python ingest-flights.py YYYY-MM")
 
     selected_month = f"flights_{sys.argv[1]}.parquet"
     path = os.path.join(data_dir, selected_month)
@@ -101,6 +104,8 @@ def read_path_from_cli(data_dir: str) -> str:
 def bootstrap_kafka_producer(kafka_address: str) -> KafkaProducer:
     producer = KafkaProducer(
         bootstrap_servers=kafka_address,
+        key_serializer=DefaultSerializer(),
+        value_serializer=JsonSerializer(),
         enable_idempotence=True,
         acks="all")
     return producer
@@ -173,10 +178,17 @@ def main() -> int:
 
         return os.EX_OK
 
+    except UsageError as e:
+        print(f"usage error: {e}")
+        return os.EX_USAGE
+
+    except ValueError as e:
+        print(f"invalid .env file: {e}")
+        return os.EX_CONFIG
+
     except Exception as e:
         print(f"error running ingest: {e}")
-        # todo improve handing
-        return -1
+        return os.EX_SOFTWARE
 
 
 if __name__ == "__main__":
