@@ -1,9 +1,11 @@
 # goal: ingest one month of flights to kafka
 # executed by: TODO
+import json
 import re
 import sys
 import os
 from dataclasses import dataclass
+from os import EX_IOERR
 
 from dotenv import load_dotenv
 import pandas as pd
@@ -39,6 +41,12 @@ class EnvConfig:
     kafka_topic: str
     data_dir: str
     batch_size: int
+
+
+@dataclass
+class SendResult:
+    rows: int
+    failed: list
 
 
 # validate contents from .env file
@@ -93,8 +101,8 @@ def read_path_from_cli(data_dir: str) -> str:
 def bootstrap_kafka_producer(kafka_address: str) -> KafkaProducer:
     producer = KafkaProducer(
         bootstrap_servers=kafka_address,
-        value_serializer=lambda v: str(v).encode('utf-8'),
-        idempotent=True)
+        enable_idempotence=True,
+        acks="all")
     return producer
 
 
@@ -102,35 +110,49 @@ def bootstrap_kafka_producer(kafka_address: str) -> KafkaProducer:
 def process_month(path: str,
                   batch_size: int,
                   kafka_topic: str,
-                  producer: KafkaProducer) -> int:
+                  producer: KafkaProducer) -> SendResult:
     if not os.path.exists(path):
         raise FileNotFoundError(f"file not found: {path}")
 
-    rows = 0
     parquet_file = pq.ParquetFile(path)
-
     batches = parquet_file.iter_batches(
         batch_size=batch_size,
         columns=RELEVANT_COLUMNS)
 
+    rows = 0
+    failed = []
     for curr_batch in batches:
         df_batch = curr_batch.to_pandas(
             types_mapper=pd.ArrowDtype)
 
         for row in df_batch.to_dict("records"):
             rows += 1
-            send_row(producer, kafka_topic, row)
+            send_row(
+                producer,
+                kafka_topic,
+                row,
+                failed)
 
     # ensure all messages are sent before exiting
     producer.flush()
 
-    print(f"{path}: {rows} rows read, sent to {kafka_topic}")
-    return os.EX_OK
+    return SendResult(rows=rows, failed=failed)
 
 
-def send_row(producer: KafkaProducer, kafka_topic: str, row: dict) -> None:
-    # todo continue here
-    return
+def send_row(producer: KafkaProducer,
+             kafka_topic: str,
+             row: dict,
+             failed: list) -> None:
+    # format date to iso-string for json serialization
+    row["FlightDate"] = row["FlightDate"].isoformat()
+    key = "|".join(str(row[field]) for field in KEY)
+
+    future = producer.send(
+        kafka_topic,
+        key=key,
+        value=row)
+    # if the send fails, append the row to the failed list
+    future.add_errback(failed.append)
 
 
 def main() -> int:
@@ -141,11 +163,19 @@ def main() -> int:
         path = read_path_from_cli(env.data_dir)
 
         producer = bootstrap_kafka_producer(env.kafka_address)
-        result = process_month(path, env.batch_size, env.kafka_topic, producer)
 
-        return result
+        exec_result = process_month(path, env.batch_size, env.kafka_topic, producer)
+        print(f"{path}: {exec_result.rows} rows read, {len(exec_result.failed)} failed")
+
+        if exec_result.failed:
+            print(f"first error: {exec_result.failed[0]}")
+            return os.EX_IOERR
+
+        return os.EX_OK
+
     except Exception as e:
         print(f"error running ingest: {e}")
+        # todo improve handing
         return -1
 
 
