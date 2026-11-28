@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 import pandas as pd
 import pyarrow.parquet as pq
-from confluent_kafka import Producer
+from kafka import KafkaProducer
 
 RELEVANT_COLUMNS = [
     "FlightDate",
@@ -28,7 +28,8 @@ RELEVANT_COLUMNS = [
 KEY = [
     "FlightDate",
     "Operating_Airline",
-    "Flight_Number_Operating_Airline"
+    "Flight_Number_Operating_Airline",
+    "Origin"
 ]
 
 
@@ -89,11 +90,11 @@ def read_path_from_cli(data_dir: str) -> str:
 
 
 # bootstrap kafka producer
-def bootstrap_kafka_producer(kafka_address: str) -> Producer:
-    conf = {
-        "bootstrap.servers": kafka_address
-    }
-    producer = Producer(conf)
+def bootstrap_kafka_producer(kafka_address: str) -> KafkaProducer:
+    producer = KafkaProducer(
+        bootstrap_servers=kafka_address,
+        value_serializer=lambda v: str(v).encode('utf-8'),
+        idempotent=True)
     return producer
 
 
@@ -101,7 +102,7 @@ def bootstrap_kafka_producer(kafka_address: str) -> Producer:
 def process_month(path: str,
                   batch_size: int,
                   kafka_topic: str,
-                  producer: Producer) -> int:
+                  producer: KafkaProducer) -> int:
     if not os.path.exists(path):
         raise FileNotFoundError(f"file not found: {path}")
 
@@ -120,13 +121,14 @@ def process_month(path: str,
             rows += 1
             send_row(producer, kafka_topic, row)
 
+    # ensure all messages are sent before exiting
     producer.flush()
 
     print(f"{path}: {rows} rows read, sent to {kafka_topic}")
-    return 0
+    return os.EX_OK
 
 
-def send_row(producer: Producer, kafka_topic: str, row: dict) -> None:
+def send_row(producer: KafkaProducer, kafka_topic: str, row: dict) -> None:
     # todo continue here
     return
 

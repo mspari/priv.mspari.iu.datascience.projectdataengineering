@@ -1,4 +1,4 @@
 pandas
 pyarrow
-confluent-kafka
+kafka-python
 python-dotenv
