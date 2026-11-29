@@ -75,7 +75,7 @@ services:
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
       KAFKA_CLUSTERS_0_READONLY: "true"
 
-  # ingest flights
+  # ingest-service for flights data
   ingest-flights:
     build: ./ingest/flights
     profiles: ["jobs"]
@@ -90,6 +90,29 @@ services:
         target: /data
         read_only: true
 
+  # data storage
+  rustfs:
+    # https://docs.rustfs.com/en/installation/container/docker
+    image: rustfs/rustfs:1.0.4
+    container_name: rustfs
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_ROOT_SECRET_KEY:?set in .env}
+      RUSTFS_OBS_LOG_DIRECTORY: "/var/log/rustfs/"
+    volumes:
+      - type: volume
+        source: rustfs-data
+        target: /data
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -fsS http://localhost:9000/health > /dev/null" ]
+      interval: 10s
+      timeout: 15s
+      retries: 10
+      start_period: 10s
+
 # named volumes: managed by Docker, outside the containers
 volumes:
   kafka-data:
+  rustfs-data:
