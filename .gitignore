@@ -1,6 +1,8 @@
 
 .DS_Store
 
-ingest/flights/__pycache__/
+__pycache__/
 
 .idea/
+
+.venv

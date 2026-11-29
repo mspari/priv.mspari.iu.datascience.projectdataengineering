@@ -1,5 +1,5 @@
 # goal: ingest one month of flights to kafka
-# executed by: TODO
+# executed by: ingest-flights
 import re
 import sys
 import os
