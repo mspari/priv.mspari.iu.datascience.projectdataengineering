@@ -2,3 +2,5 @@
 .DS_Store
 
 ingest/flights/__pycache__/
+
+.idea/
