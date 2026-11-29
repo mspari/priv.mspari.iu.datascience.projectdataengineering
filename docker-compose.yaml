@@ -75,6 +75,21 @@ services:
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
       KAFKA_CLUSTERS_0_READONLY: "true"
 
+  # ingest flights
+  ingest-flights:
+    build: ./ingest/flights
+    profiles: ["jobs"]
+    depends_on:
+      # start only after kafka-init has created the topics
+      kafka-init:
+        condition: service_completed_successfully
+    env_file: ./ingest/flights/.env
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        read_only: true
+
 # named volumes: managed by Docker, outside the containers
 volumes:
   kafka-data:

@@ -137,6 +137,8 @@ def process_month(path: str,
                 row,
                 failed)
 
+        print(f"{rows} rows sent so far")
+
     # ensure all messages are sent before exiting
     producer.flush()
 
