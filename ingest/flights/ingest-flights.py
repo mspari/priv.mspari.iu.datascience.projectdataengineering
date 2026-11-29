@@ -5,7 +5,6 @@ import sys
 import os
 from dataclasses import dataclass
 
-from dotenv import load_dotenv
 import pandas as pd
 import pyarrow.parquet as pq
 from kafka import KafkaProducer
@@ -162,7 +161,6 @@ def send_row(producer: KafkaProducer,
 
 def main() -> int:
     try:
-        load_dotenv()
         env = validate_env()
 
         path = read_path_from_cli(env.data_dir)
