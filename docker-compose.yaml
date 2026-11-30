@@ -172,5 +172,8 @@ services:
 # named volumes: managed by Docker, outside the containers
 volumes:
   kafka-data:
+    name: kafka-data
   rustfs-data:
+    name: rustfs-data
   duckdb-extensions:
+    name: duckdb-extensions
