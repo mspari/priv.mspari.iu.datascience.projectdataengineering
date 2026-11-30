@@ -77,9 +77,10 @@ services:
       KAFKA_CLUSTERS_0_READONLY: "true"
 
   # ingest-service for flights data
+  # call using docker compose run --rm ingest-flights
   ingest-flights:
     build: ./ingest/flights
-    profiles: [ "jobs" ]
+    profiles: [ "ingest" ]
     depends_on:
       # start only after kafka-init has created the topics
       kafka-init:
