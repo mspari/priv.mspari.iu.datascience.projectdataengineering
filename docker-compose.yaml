@@ -5,6 +5,7 @@ services:
   # message broker
   kafka:
     # https://hub.docker.com/r/apache/kafka
+    # access locally via http://localhost:8091 (kafka-ui)
     image: apache/kafka:4.4.0
     container_name: kafka
     environment:
@@ -34,7 +35,7 @@ services:
         target: /var/lib/kafka/data
     healthcheck:
       # kafka is considered healthy if it can list the topics
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1"]
+      test: [ "CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1" ]
       interval: 10s
       timeout: 15s
       retries: 10
@@ -54,7 +55,7 @@ services:
         source: ./kafka/kafka-init.sh
         target: /init/kafka-init.sh
         read_only: true
-    entrypoint: ["bash", "/init/kafka-init.sh"]
+    entrypoint: [ "bash", "/init/kafka-init.sh" ]
 
   # web ui for kafka (debugging)
   kafka-ui:
@@ -78,7 +79,7 @@ services:
   # ingest-service for flights data
   ingest-flights:
     build: ./ingest/flights
-    profiles: ["jobs"]
+    profiles: [ "jobs" ]
     depends_on:
       # start only after kafka-init has created the topics
       kafka-init:
@@ -93,26 +94,83 @@ services:
   # data storage
   rustfs:
     # https://docs.rustfs.com/en/installation/container/docker
+    # access locally via http://localhost:9001/rustfs/console/browser/
     image: rustfs/rustfs:1.0.4
     container_name: rustfs
     environment:
-      RUSTFS_VOLUMES: /data
-      RUSTFS_ADDRESS: ":9000"
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
-      RUSTFS_SECRET_KEY: ${RUSTFS_ROOT_SECRET_KEY:?set in .env}
-      RUSTFS_OBS_LOG_DIRECTORY: "/var/log/rustfs/"
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_VOLUMES: /data
     volumes:
       - type: volume
         source: rustfs-data
         target: /data
+    ports:
+      # allow reaching via local machine
+      # S3 API
+      - target: 9000
+        published: 9000
+        host_ip: 127.0.0.1
+        protocol: tcp
+      # web console
+      - target: 9001
+        published: 9001
+        host_ip: 127.0.0.1
+        protocol: tcp
     healthcheck:
-      test: [ "CMD-SHELL", "curl -fsS http://localhost:9000/health > /dev/null" ]
+      test: [ "CMD", "curl", "-sf", "http://127.0.0.1:9000/health" ]
       interval: 10s
       timeout: 15s
       retries: 10
       start_period: 10s
 
+  # init rustfs once it's healthy (one-shot)
+  rustfs-init:
+    image: amazon/aws-cli:2.39.7
+    container_name: rustfs-init
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      AWS_ENDPOINT_URL: http://rustfs:9000
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    restart: "no"
+    volumes:
+      # mount init-file, but read-only
+      - type: bind
+        source: ./rustfs/rustfs-init.sh
+        target: /init/rustfs-init.sh
+        read_only: true
+    entrypoint: [ "bash", "/init/rustfs-init.sh" ]
+
+  # query engine for data in rustfs
+  duckdb:
+    image: duckdb/duckdb:2.0.0
+    container_name: duckdb
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      RUSTFS_ENDPOINT_URL: rustfs:9000
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
+    volumes:
+      - type: bind
+        source: ./duckdb/duckdb-init.sql
+        target: /init/duckdb-init.sql
+        read_only: true
+      # mount a volume for the extensions, so they survive "docker compose down"
+      - type: volume
+        source: duckdb-extensions
+        target: /root/.duckdb
+    command: [ "/duckdb", "-init", "/init/duckdb-init.sql" ]
+
 # named volumes: managed by Docker, outside the containers
 volumes:
   kafka-data:
   rustfs-data:
+  duckdb-extensions:
