@@ -5,6 +5,7 @@
 # stop at the first error
 set -euo pipefail
 
+aws s3 mb s3://checkpoint || echo "checkpoint already exists"
 aws s3 mb s3://bronze || echo "bronze already exists"
 aws s3 mb s3://quarantine || echo "quarantine already exists"
 aws s3 mb s3://silver || echo "silver already exists"

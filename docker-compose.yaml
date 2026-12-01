@@ -3,10 +3,9 @@ name: projectdataengineering-dlmdsede02
 services:
 
   # message broker
-  # -> ingest-scripts send messages to kafka, which are then consumed by spark jobs
+  # ingest-scripts send messages to kafka, which are then consumed by spark jobs
   kafka:
     # https://hub.docker.com/r/apache/kafka
-    # access locally via http://localhost:8091 (kafka-ui)
     image: apache/kafka:4.4.0
     container_name: kafka
     environment:
@@ -43,6 +42,7 @@ services:
       start_period: 10s
 
   # [INIT] init kafka once it's healthy (one-shot)
+  # create topics
   kafka-init:
     image: apache/kafka:4.4.0
     container_name: kafka-init
@@ -59,6 +59,7 @@ services:
     entrypoint: [ "bash", "/init/kafka-init.sh" ]
 
   # [DEBUG] web ui for kafka
+  # => http://localhost:8091/ui/clusters/kafka-ui/all-topics
   kafka-ui:
     # https://github.com/kafbat/kafka-ui
     image: kafbat/kafka-ui:v1.5.0
@@ -78,6 +79,7 @@ services:
         protocol: tcp
 
   # [ON-DEMAND] ingest-service for flights data
+  # read from parquet files and send each row as message to kafka
   # -> docker compose run --rm --name ingest-flights ingest-flights 2024-07
   ingest-flights:
     build: ./ingest/flights
@@ -95,6 +97,8 @@ services:
         read_only: true
 
   # data storage
+  # s3 storage used to store data in stages (parquet format)
+  # => http://localhost:9001/rustfs/console/browser/
   rustfs:
     # https://docs.rustfs.com/en/installation/container/docker
     # access locally via http://localhost:9001/rustfs/console/browser/
@@ -131,6 +135,7 @@ services:
       start_period: 10s
 
   # [INIT] init rustfs once it's healthy (one-shot)
+  # create buckets in rustfs
   rustfs-init:
     image: amazon/aws-cli:2.39.7
     container_name: rustfs-init
@@ -173,6 +178,7 @@ services:
     command: [ "/duckdb", "-init", "/init/duckdb-init.sql" ]
 
   # [ON-DEMAND] one-shot spark job runner
+  # execute jobs in spark (i.e. bronze: read from kafka, write to rustfs)
   # -> docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/test.py
   spark-submit:
     build: ./spark
@@ -183,6 +189,7 @@ services:
         condition: service_completed_successfully
       rustfs-init:
         condition: service_completed_successfully
+    env_file: ./spark/.env
     environment:
       AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
