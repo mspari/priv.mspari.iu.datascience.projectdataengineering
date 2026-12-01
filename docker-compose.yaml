@@ -3,6 +3,7 @@ name: projectdataengineering-dlmdsede02
 services:
 
   # message broker
+  # -> ingest-scripts send messages to kafka, which are then consumed by spark jobs
   kafka:
     # https://hub.docker.com/r/apache/kafka
     # access locally via http://localhost:8091 (kafka-ui)
@@ -41,7 +42,7 @@ services:
       retries: 10
       start_period: 10s
 
-  # init kafka once it's healthy (one-shot)
+  # [INIT] init kafka once it's healthy (one-shot)
   kafka-init:
     image: apache/kafka:4.4.0
     container_name: kafka-init
@@ -57,7 +58,7 @@ services:
         read_only: true
     entrypoint: [ "bash", "/init/kafka-init.sh" ]
 
-  # web ui for kafka (debugging)
+  # [DEBUG] web ui for kafka
   kafka-ui:
     # https://github.com/kafbat/kafka-ui
     image: kafbat/kafka-ui:v1.5.0
@@ -65,21 +66,22 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: kafka-ui
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_READONLY: "true"
     ports:
       # allow reaching via local machine
       - target: 8080
         published: 8091
         host_ip: 127.0.0.1
         protocol: tcp
-    environment:
-      KAFKA_CLUSTERS_0_NAME: projectdataengineering-dlmdsede02
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
-      KAFKA_CLUSTERS_0_READONLY: "true"
 
-  # ingest-service for flights data
-  # call using docker compose run --rm ingest-flights
+  # [ON-DEMAND] ingest-service for flights data
+  # -> docker compose run --rm --name ingest-flights ingest-flights 2024-07
   ingest-flights:
     build: ./ingest/flights
+    container_name: ingest-flights
     profiles: [ "ingest" ]
     depends_on:
       # start only after kafka-init has created the topics
@@ -128,17 +130,17 @@ services:
       retries: 10
       start_period: 10s
 
-  # init rustfs once it's healthy (one-shot)
+  # [INIT] init rustfs once it's healthy (one-shot)
   rustfs-init:
     image: amazon/aws-cli:2.39.7
     container_name: rustfs-init
+    depends_on:
+      rustfs:
+        condition: service_healthy
     environment:
       AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
       AWS_ENDPOINT_URL: http://rustfs:9000
-    depends_on:
-      rustfs:
-        condition: service_healthy
     restart: "no"
     volumes:
       # mount init-file, but read-only
@@ -148,17 +150,17 @@ services:
         read_only: true
     entrypoint: [ "bash", "/init/rustfs-init.sh" ]
 
-  # query engine for data in rustfs
+  # [DEBUG] query engine for data in rustfs
   duckdb:
     image: duckdb/duckdb:2.0.0
     container_name: duckdb
+    depends_on:
+      rustfs-init:
+        condition: service_completed_successfully
     environment:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
       RUSTFS_ENDPOINT_URL: rustfs:9000
-    depends_on:
-      rustfs-init:
-        condition: service_completed_successfully
     volumes:
       - type: bind
         source: ./duckdb/duckdb-init.sql
@@ -169,6 +171,27 @@ services:
         source: duckdb-extensions
         target: /root/.duckdb
     command: [ "/duckdb", "-init", "/init/duckdb-init.sql" ]
+
+  # [ON-DEMAND] one-shot spark job runner
+  # -> docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/test.py
+  spark-submit:
+    build: ./spark
+    container_name: spark-submit
+    profiles: [ "jobs" ]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+    volumes:
+      - type: bind
+        source: ./spark/jobs
+        target: /opt/spark/jobs
+        read_only: true
+    entrypoint: [ "/opt/spark/bin/spark-submit" ]
 
 # named volumes: managed by Docker, outside the containers
 volumes:
