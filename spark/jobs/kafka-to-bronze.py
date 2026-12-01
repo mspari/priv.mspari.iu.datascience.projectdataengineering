@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass
 
 from pyspark.sql import DataFrame, SparkSession
-from pyspark.sql import functions as F
+from pyspark.sql import functions
 
 
 @dataclass(frozen=True)
@@ -61,11 +61,11 @@ def read_topic_from_kafka(spark: SparkSession,
 # message as text + where it came from in kafka
 def convert_to_bronze(df_messages: DataFrame) -> DataFrame:
     df_bronze = df_messages.select(
-        F.col("key").cast("string").alias("key"),
-        F.col("value").cast("string").alias("value"),
+        functions.col("key").cast("string").alias("key"),
+        functions.col("value").cast("string").alias("value"),
         "partition",
         "offset",
-        F.col("timestamp").alias("kafka_timestamp"),
+        functions.col("timestamp").alias("kafka_timestamp"),
     )
     return df_bronze
 
