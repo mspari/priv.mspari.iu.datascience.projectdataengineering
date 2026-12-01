@@ -78,6 +78,7 @@ def store_bronze(df_bronze: DataFrame,
         df_bronze.writeStream.format("parquet")
         .option("path", bronze_path)
         .option("checkpointLocation", checkpoint_path)
+        .trigger(availableNow=True)
         .start()
     )
     # wait for stream to finish
@@ -92,6 +93,7 @@ def main() -> int:
         env = validate_env()
 
         spark = SparkSession.builder.appName("kafka_to_bronze").getOrCreate()
+        spark.sparkContext.setLogLevel("WARN")
 
         df_messages = read_topic_from_kafka(spark, env.kafka_address, env.kafka_topic)
         df_bronze = convert_to_bronze(df_messages)
