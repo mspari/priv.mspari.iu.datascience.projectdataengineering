@@ -96,6 +96,42 @@ services:
         target: /data
         read_only: true
 
+  # [ON-DEMAND] ingest-service for airports data
+  # read airports.dat and send each airport as message to kafka
+  # -> docker compose run --rm --name ingest-airports ingest-airports
+  ingest-airports:
+    build: ./ingest/airports
+    container_name: ingest-airports
+    profiles: [ "ingest" ]
+    depends_on:
+      # start only after kafka-init has created the topics
+      kafka-init:
+        condition: service_completed_successfully
+    env_file: ./ingest/airports/.env
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        read_only: true
+
+  # [ON-DEMAND] ingest-service for aircrafts data
+  # read data from files (master + acftref) and send each row as message to kafka
+  # -> docker compose run --rm --name ingest-aircrafts ingest-aircrafts
+  ingest-aircrafts:
+    build: ./ingest/aircrafts
+    container_name: ingest-aircrafts
+    profiles: [ "ingest" ]
+    depends_on:
+      # start only after kafka-init has created the topics
+      kafka-init:
+        condition: service_completed_successfully
+    env_file: ./ingest/aircrafts/.env
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        read_only: true
+
   # data storage
   # s3 storage used to store data in stages (parquet format)
   # => http://localhost:9001/rustfs/console/browser/

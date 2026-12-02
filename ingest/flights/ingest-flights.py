@@ -4,6 +4,7 @@ import re
 import sys
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 import pandas as pd
 import pyarrow.parquet as pq
@@ -25,7 +26,7 @@ RELEVANT_COLUMNS = [
     "Diverted"
 ]
 
-KEY = [
+KEY_FIELDS = [
     "FlightDate",
     "Operating_Airline",
     "Flight_Number_Operating_Airline",
@@ -39,6 +40,12 @@ class EnvConfig:
     kafka_topic: str
     data_dir: str
     batch_size: int
+
+
+@dataclass(frozen=True)
+class IngestMetadata:
+    ingest_ts: str
+    source_file: str
 
 
 @dataclass
@@ -99,6 +106,14 @@ def read_path_from_cli(data_dir: str) -> str:
     return path
 
 
+# create metadata for every message of this run
+def create_metadata(path: str) -> IngestMetadata:
+    return IngestMetadata(
+        datetime.now(timezone.utc).isoformat(),
+        os.path.basename(path)
+    )
+
+
 # bootstrap kafka producer
 def bootstrap_kafka_producer(kafka_address: str) -> KafkaProducer:
     producer = KafkaProducer(
@@ -114,6 +129,7 @@ def bootstrap_kafka_producer(kafka_address: str) -> KafkaProducer:
 def process_month(path: str,
                   batch_size: int,
                   kafka_topic: str,
+                  metadata: IngestMetadata,
                   producer: KafkaProducer) -> SendResult:
     if not os.path.exists(path):
         raise FileNotFoundError(f"file not found: {path}")
@@ -135,6 +151,7 @@ def process_month(path: str,
                 producer,
                 kafka_topic,
                 row,
+                metadata,
                 failed)
 
         print(f"{rows} rows sent so far")
@@ -148,10 +165,15 @@ def process_month(path: str,
 def send_row(producer: KafkaProducer,
              kafka_topic: str,
              row: dict,
+             metadata: IngestMetadata,
              failed: list) -> None:
     # format date to iso-string for json serialization
     row["FlightDate"] = row["FlightDate"].isoformat()
-    key = "|".join(str(row[field]) for field in KEY)
+    key = "|".join(str(row[field]) for field in KEY_FIELDS)
+
+    # add metadata to the row
+    row["ingest_ts"] = metadata.ingest_ts
+    row["source_file"] = metadata.source_file
 
     future = producer.send(
         kafka_topic,
@@ -169,7 +191,8 @@ def main() -> int:
 
         producer = bootstrap_kafka_producer(env.kafka_address)
 
-        exec_result = process_month(path, env.batch_size, env.kafka_topic, producer)
+        metadata = create_metadata(path)
+        exec_result = process_month(path, env.batch_size, env.kafka_topic, metadata, producer)
         print(f"{path}: {exec_result.rows} rows read, {len(exec_result.failed)} failed")
 
         if exec_result.failed:
