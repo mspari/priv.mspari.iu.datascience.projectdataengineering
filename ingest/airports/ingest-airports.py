@@ -158,6 +158,7 @@ def process_airports(path: str,
         names=SOURCE_COLUMNS,
         usecols=RELEVANT_COLUMNS,
         dtype=str,
+        keep_default_na=False,
         chunksize=batch_size)
 
     rows = 0
