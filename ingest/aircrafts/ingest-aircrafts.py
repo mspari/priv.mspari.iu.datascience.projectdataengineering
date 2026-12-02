@@ -191,7 +191,7 @@ def process_file(path: str,
                 metadata,
                 failed)
 
-        print(f"{faa_file.record_type}: {rows} rows sent so far")
+        print(f"aircrafts [{faa_file.record_type}]: {rows} rows sent so far")
 
     # ensure all messages are sent before the next file
     producer.flush()

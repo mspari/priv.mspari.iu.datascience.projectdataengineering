@@ -154,7 +154,7 @@ def process_month(path: str,
                 metadata,
                 failed)
 
-        print(f"{rows} rows sent so far")
+        print(f"flights [{metadata.source_file}]: {rows} rows sent so far")
 
     # ensure all messages are sent before exiting
     producer.flush()

@@ -173,7 +173,7 @@ def process_airports(path: str,
                 metadata,
                 failed)
 
-        print(f"{rows} rows sent so far")
+        print(f"airports: {rows} rows sent so far")
 
     # ensure all messages are sent before exiting
     producer.flush()
