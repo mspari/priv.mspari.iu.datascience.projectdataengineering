@@ -1,5 +1,8 @@
 name: projectdataengineering-dlmdsede02
 
+# re-run clean ingest
+# docker compose down -v && docker compose up -d && docker compose build ingest-flights ingest-airports ingest-aircrafts && docker compose run --rm --name ingest-flights ingest-flights 2024-07 && docker compose run --rm --name ingest-airports ingest-airports && docker compose run --rm --name ingest-aircrafts ingest-aircrafts
+
 services:
 
   # message broker
