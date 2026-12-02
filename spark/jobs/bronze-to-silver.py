@@ -28,6 +28,7 @@ METADATA_FIELDS = [
 class EnvConfig:
     bronze_base_dir: str
     silver_base_dir: str
+    quarantine_base_dir: str
 
 
 class UsageError(ValueError):
@@ -44,9 +45,14 @@ def validate_env() -> EnvConfig:
     if not silver_base_dir:
         raise ValueError("SILVER_BASE_DIR not set in .env file")
 
+    quarantine_base_dir = os.environ.get("QUARANTINE_BASE_DIR")
+    if not quarantine_base_dir:
+        raise ValueError("QUARANTINE_BASE_DIR not set in .env file")
+
     return EnvConfig(
         bronze_base_dir=bronze_base_dir,
-        silver_base_dir=silver_base_dir
+        silver_base_dir=silver_base_dir,
+        quarantine_base_dir=quarantine_base_dir
     )
 
 
@@ -112,6 +118,8 @@ def convert_airports_to_silver(df_bronze: DataFrame) -> DataFrame:
     schema = StructType([StructField(name, StringType()) for name in BRONZE_AIRPORT_FIELDS + METADATA_FIELDS])
     df_parsed = df_bronze.select(
         functions.from_json("value", schema).alias("airport"),
+        functions.col("key").alias("key"),
+        functions.col("value").alias("value"),
         functions.col("partition").alias("partition"),
         functions.col("offset").alias("offset")
     )
@@ -127,6 +135,8 @@ def convert_airports_to_silver(df_bronze: DataFrame) -> DataFrame:
         functions.col("airport.longitude").try_cast("double").alias("longitude"),
         clean_text("airport.tz_database_timezone").alias("tz_database_timezone"),
         *metadata_columns("airport"),
+        functions.col("key").alias("key"),
+        functions.col("value").alias("value"),
         functions.col("partition").alias("partition"),
         functions.col("offset").alias("offset")
     )
@@ -146,7 +156,8 @@ def is_tz_valid() -> Column:
 # add reject_reason: the first failing rule wins, null = good row
 def validate_airports_df(df_silver: DataFrame) -> DataFrame:
     reject_reason = (
-        functions.when(~is_iata_valid(), "iata_missing")
+        functions.when(~is_ingest_ts_valid(), "ingest_ts_missing")
+        .when(~is_iata_valid(), "iata_missing")
         .when(~is_tz_valid(), "tz_missing")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
@@ -160,6 +171,8 @@ def store_airports_silver(df_checked: DataFrame,
         df_checked
         .filter(functions.col("reject_reason").isNull())
         .drop("reject_reason")
+        .drop("key")
+        .drop("value")
         .withColumn("version", functions.row_number().over(window))
         .filter(functions.col("version") == 1)
         .drop("version")
@@ -208,6 +221,8 @@ def convert_aircrafts_to_silver(df_bronze: DataFrame) -> DataFrame:
     schema = StructType([StructField(name, StringType()) for name in BRONZE_AIRCRAFT_FIELDS + METADATA_FIELDS])
     df_parsed = df_bronze.select(
         functions.from_json("value", schema).alias("aircraft"),
+        functions.col("key").alias("key"),
+        functions.col("value").alias("value"),
         functions.col("partition").alias("partition"),
         functions.col("offset").alias("offset")
     )
@@ -227,6 +242,8 @@ def convert_aircrafts_to_silver(df_bronze: DataFrame) -> DataFrame:
         functions.trim("aircraft.`NO-ENG`").try_cast("int").alias("no_eng"),
         functions.trim("aircraft.`NO-SEATS`").try_cast("int").alias("no_seats"),
         *metadata_columns("aircraft"),
+        functions.col("key").alias("key"),
+        functions.col("value").alias("value"),
         functions.col("partition").alias("partition"),
         functions.col("offset").alias("offset")
     )
@@ -257,7 +274,8 @@ def is_acftref_code_valid() -> Column:
 # add reject_reason: the first failing rule wins, null = good row
 def validate_aircrafts_df(df_silver: DataFrame) -> DataFrame:
     reject_reason = (
-        functions.when(~is_record_type_valid(), "record_type_unknown")
+        functions.when(~is_ingest_ts_valid(), "ingest_ts_missing")
+        .when(~is_record_type_valid(), "record_type_unknown")
         .when(~is_n_number_valid(), "n_number_invalid")
         .when(~is_acftref_code_valid(), "acftref_code_missing")
     )
@@ -338,28 +356,52 @@ def convert_flights_to_silver(df_bronze: DataFrame) -> DataFrame:
     schema = StructType([StructField(name, StringType()) for name in BRONZE_FLIGHT_FIELDS + METADATA_FIELDS])
     df_parsed = df_bronze.select(
         functions.from_json("value", schema).alias("flight"),
+        functions.col("key").alias("key"),
+        functions.col("value").alias("value"),
         functions.col("partition").alias("partition"),
         functions.col("offset").alias("offset")
     )
 
     df_silver = df_parsed.select(
-        functions.col("flight.FlightDate").try_cast("date").alias("flight_date"),
-        functions.col("flight.CRSDepTime").alias("crs_dep_time"),
-        functions.col("flight.Operating_Airline").alias("operating_airline"),
-        functions.col("flight.Flight_Number_Operating_Airline").try_cast("int").alias("flight_number"),
-        functions.col("flight.Origin").alias("origin"),
-        functions.col("flight.Dest").alias("destination"),
-        functions.col("flight.Tail_Number").alias("tail_number"),
-        functions.col("flight.Distance").try_cast("double").alias("distance"),
-        functions.col("flight.DepDelayMinutes").try_cast("double").alias("dep_delay_minutes"),
-        functions.col("flight.ArrDelayMinutes").try_cast("double").alias("arr_delay_minutes"),
-        functions.col("flight.Cancelled").try_cast("double").alias("cancelled"),
-        functions.col("flight.Diverted").try_cast("double").alias("diverted"),
+        clean_text("flight.FlightDate").try_cast("date").alias("flight_date"),
+        clean_text("flight.CRSDepTime").alias("crs_dep_time"),
+        clean_text("flight.Operating_Airline").alias("operating_airline"),
+        clean_text("flight.Flight_Number_Operating_Airline").try_cast("int").alias("flight_number"),
+        clean_text("flight.Origin").alias("origin"),
+        clean_text("flight.Dest").alias("destination"),
+        normalise_registration("flight.Tail_Number").alias("tail_number"),
+        clean_text("flight.Distance").try_cast("double").alias("distance"),
+        clean_text("flight.DepDelayMinutes").try_cast("double").alias("dep_delay_minutes"),
+        clean_text("flight.ArrDelayMinutes").try_cast("double").alias("arr_delay_minutes"),
+        clean_text("flight.Cancelled").try_cast("double").alias("cancelled"),
+        clean_text("flight.Diverted").try_cast("double").alias("diverted"),
         *metadata_columns("flight"),
+        functions.col("key").alias("key"),
+        functions.col("value").alias("value"),
         functions.col("partition").alias("partition"),
         functions.col("offset").alias("offset")
     )
     return df_silver
+
+
+# add the time zone of origin and destination from silver/airports
+def add_time_zones(df_silver: DataFrame,
+                   df_airports: DataFrame) -> DataFrame:
+    df_origin = df_airports.select(
+        functions.col("iata").alias("origin"),
+        functions.col("tz_database_timezone").alias("origin_tz")
+    )
+    df_destination = df_airports.select(
+        functions.col("iata").alias("destination"),
+        functions.col("tz_database_timezone").alias("destination_tz")
+    )
+
+    df_with_tz = (
+        df_silver
+        .join(functions.broadcast(df_origin), on="origin", how="left")
+        .join(functions.broadcast(df_destination), on="destination", how="left")
+    )
+    return df_with_tz
 
 
 # rule 1: the flight date could be read
@@ -398,27 +440,101 @@ def is_flag_valid(flag: str) -> Column:
     )
 
 
+# rule 5: the airline is set
+def is_airline_valid() -> Column:
+    return functions.col("operating_airline").isNotNull()
+
+
+# rule 6: the flight number could be read
+def is_flight_number_valid() -> Column:
+    return functions.col("flight_number").isNotNull()
+
+
+# rule 7: origin and destination are set
+def is_airport_code_valid() -> Column:
+    return (
+            functions.col("origin").isNotNull()
+            & functions.col("destination").isNotNull()
+    )
+
+
+# rule 8: a delay is never negative (an empty delay is checked by rule 9)
+def is_delay_valid() -> Column:
+    dep_delay = functions.col("dep_delay_minutes")
+    arr_delay = functions.col("arr_delay_minutes")
+    return (
+            (dep_delay.isNull() | (dep_delay >= 0))
+            & (arr_delay.isNull() | (arr_delay >= 0))
+    )
+
+
+# rule 9: a flight that operated (not cancelled, not diverted) has both delays
+def is_delay_present_when_operated() -> Column:
+    operated = (functions.col("cancelled") == 0.0) & (functions.col("diverted") == 0.0)
+    return (
+            ~operated
+            | (functions.col("dep_delay_minutes").isNotNull() & functions.col("arr_delay_minutes").isNotNull())
+    )
+
+
+# rule 10: the origin is in silver/airports (its time zone is needed for utc)
+def is_origin_known() -> Column:
+    return functions.col("origin_tz").isNotNull()
+
+
+# rule 11: the destination is in silver/airports
+def is_destination_known() -> Column:
+    return functions.col("destination_tz").isNotNull()
+
+
 # add reject_reason: the first failing rule wins, null = good row
 def validate_flights_df(df_silver: DataFrame) -> DataFrame:
     reject_reason = (
-        functions.when(~is_flight_date_valid(), "flight_date_missing")
+        functions.when(~is_ingest_ts_valid(), "ingest_ts_missing")
+        .when(~is_flight_date_valid(), "flight_date_missing")
         .when(~is_crs_dep_time_valid(), "crs_dep_time_invalid")
         .when(~is_distance_valid(), "distance_not_positive")
         .when(~(is_flag_valid("cancelled") & is_flag_valid("diverted")), "flag_not_binary")
+        .when(~is_airline_valid(), "airline_missing")
+        .when(~is_flight_number_valid(), "flight_number_missing")
+        .when(~is_airport_code_valid(), "airport_code_missing")
+        .when(~is_delay_valid(), "delay_negative")
+        .when(~is_delay_present_when_operated(), "delay_missing_operated")
+        .when(~is_origin_known(), "unknown_origin_airport")
+        .when(~is_destination_known(), "unknown_dest_airport")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
+
+
+# scheduled departure as local clock time at the origin: flight date + hhmm
+def crs_dep_local() -> Column:
+    crs_dep_time = functions.col("crs_dep_time")
+    hour = functions.substring(crs_dep_time, 1, 2)
+    minute = functions.substring(crs_dep_time, 3, 2)
+
+    # e.g. 2024-07-01 + 0905 -> "2024-07-01 09:05:00"
+    date_and_time = functions.concat(
+        functions.col("flight_date").cast("string"), functions.lit(" "),
+        hour, functions.lit(":"),
+        minute, functions.lit(":00")
+    )
+    return date_and_time.try_cast("timestamp")
 
 
 # write the good rows as parquet into silver (overwrite, so a rerun gives the same result)
 def store_flights_silver(df_checked: DataFrame,
                          silver_path: str) -> None:
-    # keep only the good rows and convert the flags to boolean
+    # keep only the good rows and convert coumns
     df_prepared = (
         df_checked
         .filter(functions.col("reject_reason").isNull())
-        .drop("reject_reason")
         .withColumn("cancelled", functions.col("cancelled") == 1.0)
         .withColumn("diverted", functions.col("diverted") == 1.0)
+        .withColumn("crs_dep_local", crs_dep_local())
+        .withColumn("crs_dep_utc", functions.to_utc_timestamp("crs_dep_local", functions.col("origin_tz")))
+        .drop("reject_reason")
+        .drop("key")
+        .drop("value")
     )
 
     (df_prepared.write
@@ -428,6 +544,55 @@ def store_flights_silver(df_checked: DataFrame,
      .save())
 
 
+## QUARANTINE
+
+# write the rejected rows into quarantine
+def store_quarantine(df_checked: DataFrame,
+                     quarantine_path: str) -> None:
+    df_rejected = (
+        df_checked
+        .filter(functions.col("reject_reason").isNotNull())
+        .select(
+            "reject_reason",
+            "value",
+            "partition",
+            "offset"
+        )
+    )
+
+    (df_rejected.write
+     .format("parquet")
+     .option("path", quarantine_path)
+     .mode("overwrite")
+     .save())
+
+
+## KEEP NEWEST
+
+# keep only the newest version per kafka key
+def keep_newest(df_silver: DataFrame) -> DataFrame:
+    # newest = highest ingest_ts, then highest offset
+    df_newest_offset = (
+        df_silver
+        .groupBy("key")
+        .agg(functions.max(functions.struct("ingest_ts", "offset")).alias("newest"))
+        .select("key", functions.col("newest.offset").alias("newest_offset"))
+    )
+
+    df_newest = (
+        df_silver
+        .join(df_newest_offset, on="key")
+        .filter(functions.col("offset") == functions.col("newest_offset"))
+        .drop("newest_offset")
+    )
+    return df_newest
+
+
+# rule 0 (all datasets): the message says when it was sent (keep_newest needs it)
+def is_ingest_ts_valid() -> Column:
+    return functions.col("ingest_ts").isNotNull()
+
+
 def main() -> int:
     try:
         env = validate_env()
@@ -435,6 +600,7 @@ def main() -> int:
 
         bronze_path = f"{env.bronze_base_dir}/{dataset}"
         silver_path = f"{env.silver_base_dir}/{dataset}"
+        quarantine_path = f"{env.quarantine_base_dir}/{dataset}"
 
         spark = SparkSession.builder.appName(f"bronze_to_silver_{dataset}").getOrCreate()
         spark.sparkContext.setLogLevel("WARN")
@@ -444,13 +610,20 @@ def main() -> int:
         # parse, then check the rules
         if dataset == "airports":
             df_parsed = convert_airports_to_silver(df_bronze)
-            df_checked = validate_airports_df(df_parsed)
+            df_newest = keep_newest(df_parsed)
+            df_checked = validate_airports_df(df_newest)
         elif dataset == "aircrafts":
             df_parsed = convert_aircrafts_to_silver(df_bronze)
-            df_checked = validate_aircrafts_df(df_parsed)
-        else:
+            df_newest = keep_newest(df_parsed)
+            df_checked = validate_aircrafts_df(df_newest)
+        elif dataset == "flights":
+            # flights need the time zones from silver/airports
+            df_airports = spark.read.parquet(f"{env.silver_base_dir}/airports")
             df_parsed = convert_flights_to_silver(df_bronze)
-            df_checked = validate_flights_df(df_parsed)
+            df_newest = keep_newest(df_parsed)
+            df_checked = validate_flights_df(add_time_zones(df_newest, df_airports))
+        else:
+            raise UsageError(f"unknown dataset '{dataset}'! {'|'.join(DATASETS)}")
 
         df_checked = df_checked.cache()
 
@@ -461,16 +634,21 @@ def main() -> int:
         else:
             store_flights_silver(df_checked, silver_path)
 
+        store_quarantine(df_checked, quarantine_path)
+
         # number of rows per reject_reason (None = good rows)
         rows = df_checked.groupBy("reject_reason").count().collect()
         counts = {row["reject_reason"]: row["count"] for row in rows}
 
-        total_rows = sum(counts.values())
+        bronze_rows = df_bronze.count()
         # count what was really written (airports drop duplicate iata, aircrafts join acftref into master)
         silver_rows = spark.read.parquet(silver_path).count()
         rejected = {reason: num for reason, num in counts.items() if reason is not None}
-        print(f"bronze_to_silver: {dataset}: {total_rows} bronze rows, {silver_rows} written to {silver_path}, "
+        print(f"bronze_to_silver: {dataset}: {bronze_rows} bronze rows, {silver_rows} written to {silver_path}, "
               f"{sum(rejected.values())} rejected {rejected}")
+
+        quarantine_rows = spark.read.parquet(quarantine_path).count()
+        print(f"bronze_to_silver: {dataset}: {quarantine_rows} written to {quarantine_path}")
 
         return os.EX_OK
 
