@@ -6,6 +6,12 @@ name: projectdataengineering-dlmdsede02
 # full ingest (flights, airports, aircrafts)
 # docker compose build ingest-flights ingest-airports ingest-aircrafts && docker compose run --rm --name ingest-flights ingest-flights 2024-07 && docker compose run --rm --name ingest-airports ingest-airports && docker compose run --rm --name ingest-aircrafts ingest-aircrafts
 
+# run spark job (bronze)
+# docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-to-bronze.py flights && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-to-bronze.py airports && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-to-bronze.py aircrafts
+
+# run spark job (silver)
+# docker compose build spark-submit && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-to-silver.py airports && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-to-silver.py aircrafts && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-to-silver.py flights
+
 services:
 
   # message broker

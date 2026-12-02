@@ -36,5 +36,6 @@ ADD \
 
 # settings for every spark process
 COPY spark-defaults.conf /opt/spark/conf/spark-defaults.conf
+COPY log4j2.properties /opt/spark/conf/log4j2.properties
 
 ENV PATH=/opt/spark/bin:$PATH
