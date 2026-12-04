@@ -251,6 +251,47 @@ services:
         read_only: true
     entrypoint: [ "/opt/spark/bin/spark-submit" ]
 
+  # serving layer
+  # database, which is accessed via the ml app
+  # => http://localhost:8123/play
+  clickhouse:
+    # https://clickhouse.com/docs/clickstack/deployment/docker-compose
+    image: clickhouse/clickhouse-server:26.8
+    container_name: clickhouse
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set in .env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+    volumes:
+      - type: volume
+        source: clickhouse-data
+        target: /var/lib/clickhouse
+      - type: bind
+        source: ./clickhouse/init-schema.sql
+        target: /docker-entrypoint-initdb.d/init-schema.sql
+        read_only: true
+      - type: bind
+        source: ./clickhouse/init-namedcollections.xml
+        target: /etc/clickhouse-server/config.d/named_collections.xml
+        read_only: true
+      - type: bind
+        source: ./clickhouse/init-user.xml
+        target: /etc/clickhouse-server/users.d/user.xml
+        read_only: true
+    ports:
+      - target: 8123
+        published: 8123
+        host_ip: 127.0.0.1
+        protocol: tcp
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
 # named volumes: managed by Docker, outside the containers
 volumes:
   kafka-data:
@@ -259,3 +300,5 @@ volumes:
     name: rustfs-data
   duckdb-extensions:
     name: duckdb-extensions
+  clickhouse-data:
+    name: clickhouse-data

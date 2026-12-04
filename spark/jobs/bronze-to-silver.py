@@ -153,12 +153,18 @@ def is_tz_valid() -> Column:
     return functions.col("tz_database_timezone").isNotNull()
 
 
+# rule 3: the airport has coordinates
+def is_coordinates_valid() -> Column:
+    return functions.col("latitude").isNotNull() & functions.col("longitude").isNotNull()
+
+
 # add reject_reason: the first failing rule wins, null = good row
 def validate_airports_df(df_silver: DataFrame) -> DataFrame:
     reject_reason = (
         functions.when(~is_ingest_ts_valid(), "ingest_ts_missing")
         .when(~is_iata_valid(), "iata_missing")
         .when(~is_tz_valid(), "tz_missing")
+        .when(~is_coordinates_valid(), "coordinates_missing")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
 

@@ -1,0 +1,11 @@
+<!-- gold_s3: where gold is + the rustfs key from the environment, so no query contains the key -->
+<clickhouse>
+    <named_collections>
+        <gold_s3>
+            <url>http://rustfs:9000/gold/</url>
+            <access_key_id from_env="RUSTFS_ACCESS_KEY"/>
+            <secret_access_key from_env="RUSTFS_SECRET_KEY"/>
+            <format>Parquet</format>
+        </gold_s3>
+    </named_collections>
+</clickhouse>
