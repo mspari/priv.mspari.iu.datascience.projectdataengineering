@@ -12,6 +12,9 @@ name: projectdataengineering-dlmdsede02
 # run spark job (silver)
 # docker compose build spark-submit && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-to-silver.py airports && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-to-silver.py aircrafts && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-to-silver.py flights
 
+# run spark job (gold)
+# docker compose build spark-submit && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/silver-to-gold.py 2024-Q4
+
 services:
 
   # message broker
