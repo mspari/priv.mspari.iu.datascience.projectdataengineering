@@ -357,6 +357,83 @@ services:
       retries: 10
       start_period: 10s
 
+  # [INIT] copy ./data into the volume ingest-data for airflow (one-shot)
+  data-init:
+    image: alpine:3.22
+    container_name: data-init
+    restart: "no"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /source
+        read_only: true
+      - type: volume
+        source: ingest-data
+        target: /data
+    command: [ "sh", "-c", "cp -r /source/. /data/" ]
+
+  # airflow in one container: web ui, scheduler and dag processor
+  # => http://localhost:8080
+  airflow:
+    build:
+      context: ./airflow
+      # build the spark image first: the airflow image copies spark from it
+      additional_contexts:
+        dlmdsede02/spark:1.0: "service:spark-master"
+    image: dlmdsede02/airflow:1.0
+    container_name: airflow
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      data-init:
+        condition: service_completed_successfully
+      rustfs-init:
+        condition: service_completed_successfully
+      spark-worker-1:
+        condition: service_started
+      spark-worker-2:
+        condition: service_started
+    # create the database, the pool "spark" (one spark job at a time), then start airflow
+    command: [ "bash", "-c", "airflow db migrate && airflow pools set spark 1 'one spark job at a time' && airflow standalone" ]
+    env_file: ./spark/.env
+    environment:
+      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set in .env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set in .env}
+    ports:
+      - target: 8080
+        published: 8080
+        host_ip: 127.0.0.1
+        protocol: tcp
+    volumes:
+      - type: volume
+        source: airflow-data
+        target: /opt/airflow
+      - type: bind
+        source: ./airflow/passwords.json
+        target: /opt/airflow/simple_auth_manager_passwords.json.generated
+      - type: bind
+        source: ./airflow/dags
+        target: /opt/airflow/dags
+        read_only: true
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+      - type: bind
+        source: ./spark/jobs
+        target: /opt/spark/jobs
+        read_only: true
+      - type: bind
+        source: ./ingest
+        target: /opt/airflow/ingest
+        read_only: true
+      - type: bind
+        source: ./clickhouse
+        target: /opt/airflow/clickhouse
+        read_only: true
+
 # named volumes: managed by Docker, outside the containers
 volumes:
   kafka-data:
@@ -367,3 +444,7 @@ volumes:
     name: duckdb-extensions
   clickhouse-data:
     name: clickhouse-data
+  ingest-data:
+    name: ingest-data
+  airflow-data:
+    name: airflow-data

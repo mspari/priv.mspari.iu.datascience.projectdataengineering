@@ -1,5 +1,5 @@
 # goal: load one gold version (YYYY-Qn) into clickhouse
-# executed by: python3 (on the host)
+# executed by: airflow
 import base64
 import os
 import re
