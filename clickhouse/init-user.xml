@@ -1,8 +1,15 @@
 <!-- user may use the named collection gold_s3 -->
+<!-- ml_reader may only read the tables in machinelearning (the ml app), password from the environment -->
 <clickhouse>
     <users>
         <user>
             <named_collection_control>1</named_collection_control>
         </user>
+        <ml_reader>
+            <password from_env="CLICKHOUSE_READER_PASSWORD"/>
+            <grants>
+                <query>GRANT SELECT ON machinelearning.*</query>
+            </grants>
+        </ml_reader>
     </users>
 </clickhouse>

@@ -46,6 +46,7 @@ class EnvConfig:
 class IngestMetadata:
     ingest_ts: str
     source_file: str
+    batch_id: str
 
 
 @dataclass
@@ -106,11 +107,13 @@ def read_path_from_cli(data_dir: str) -> str:
     return path
 
 
-# create metadata for every message of this run
-def create_metadata(path: str) -> IngestMetadata:
+# create metadata for every message of this run (batch_id = the month, i.e. 2024-07)
+def create_metadata(path: str,
+                    month: str) -> IngestMetadata:
     return IngestMetadata(
         datetime.now(timezone.utc).isoformat(),
-        os.path.basename(path)
+        os.path.basename(path),
+        month
     )
 
 
@@ -174,6 +177,7 @@ def send_row(producer: KafkaProducer,
     # add metadata to the row
     row["ingest_ts"] = metadata.ingest_ts
     row["source_file"] = metadata.source_file
+    row["batch_id"] = metadata.batch_id
 
     future = producer.send(
         kafka_topic,
@@ -191,7 +195,7 @@ def main() -> int:
 
         producer = bootstrap_kafka_producer(env.kafka_address)
 
-        metadata = create_metadata(path)
+        metadata = create_metadata(path, sys.argv[1])
         exec_result = process_month(path, env.batch_size, env.kafka_topic, metadata, producer)
         print(f"{path}: {exec_result.rows} rows read, {len(exec_result.failed)} failed")
 

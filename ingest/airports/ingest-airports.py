@@ -58,6 +58,7 @@ class EnvConfig:
 class IngestMetadata:
     ingest_ts: str
     source_file: str
+    batch_id: str
 
 
 @dataclass
@@ -123,11 +124,13 @@ def read_path_from_cli(data_dir: str) -> str:
     return os.path.join(data_dir, file_name)
 
 
-# create metadata for every message of this run
+# create metadata for every message of this run (batch_id = the ingest date, i.e. 2024-10-01)
 def create_metadata(path: str) -> IngestMetadata:
+    now = datetime.now(timezone.utc)
     return IngestMetadata(
-        datetime.now(timezone.utc).isoformat(),
-        os.path.basename(path)
+        now.isoformat(),
+        os.path.basename(path),
+        now.strftime("%Y-%m-%d")
     )
 
 
@@ -191,6 +194,7 @@ def send_row(producer: KafkaProducer,
     # add metadata to the row
     row["ingest_ts"] = metadata.ingest_ts
     row["source_file"] = metadata.source_file
+    row["batch_id"] = metadata.batch_id
 
     future = producer.send(
         kafka_topic,

@@ -214,9 +214,9 @@ services:
       rustfs-init:
         condition: service_completed_successfully
     environment:
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
       RUSTFS_ENDPOINT_URL: rustfs:9000
+      RUSTFS_DUCKDB_ACCESS_KEY: ${RUSTFS_DUCKDB_ACCESS_KEY:?set in .env}
+      RUSTFS_DUCKDB_SECRET_KEY: ${RUSTFS_DUCKDB_SECRET_KEY:?set in .env}
     volumes:
       - type: bind
         source: ./duckdb/duckdb-init.sql
@@ -266,8 +266,8 @@ services:
       # what this worker offers to the jobs
       SPARK_WORKER_MEMORY: 2g
       SPARK_WORKER_CORES: 2
-      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
-      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
 
   # second worker
   spark-worker-2:
@@ -284,8 +284,8 @@ services:
       # what this worker offers to the jobs
       SPARK_WORKER_MEMORY: 2g
       SPARK_WORKER_CORES: 2
-      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
-      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
 
   # [ON-DEMAND] one-shot spark job runner
   # the driver runs here, the executors on the workers
@@ -307,8 +307,8 @@ services:
         condition: service_started
     env_file: ./spark/.env
     environment:
-      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
-      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
     volumes:
       - type: bind
         source: ./spark/jobs

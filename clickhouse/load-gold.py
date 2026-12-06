@@ -40,11 +40,11 @@ def validate_env() -> EnvConfig:
     if not clickhouse_host:
         raise ValueError("CLICKHOUSE_HOST not set in .env file")
 
-    clickhouse_user = os.environ.get("CLICKHOUSE_USER")
+    clickhouse_user = os.environ.get("CLICKHOUSE_ADMIN_USER")
     if not clickhouse_user:
         raise ValueError("CLICKHOUSE_USER not set in .env file")
 
-    clickhouse_password = os.environ.get("CLICKHOUSE_PASSWORD")
+    clickhouse_password = os.environ.get("CLICKHOUSE_ADMIN_PASSWORD")
     if not clickhouse_password:
         raise ValueError("CLICKHOUSE_PASSWORD not set in .env file")
 

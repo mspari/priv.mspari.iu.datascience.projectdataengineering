@@ -18,7 +18,8 @@ DATASETS = [
 # fields that every ingest script adds to a message
 METADATA_FIELDS = [
     "ingest_ts",
-    "source_file"
+    "source_file",
+    "batch_id"
 ]
 
 
@@ -29,9 +30,14 @@ class EnvConfig:
     bronze_base_dir: str
     silver_base_dir: str
     quarantine_base_dir: str
+    max_quarantine_share: float
 
 
 class UsageError(ValueError):
+    pass
+
+
+class QualityGateException(Exception):
     pass
 
 
@@ -49,10 +55,23 @@ def validate_env() -> EnvConfig:
     if not quarantine_base_dir:
         raise ValueError("QUARANTINE_BASE_DIR not set in .env file")
 
+    max_quarantine_share_raw = os.environ.get("MAX_QUARANTINE_SHARE")
+    if not max_quarantine_share_raw:
+        raise ValueError("MAX_QUARANTINE_SHARE not set in .env file")
+
+    try:
+        max_quarantine_share = float(max_quarantine_share_raw)
+    except ValueError as e:
+        raise ValueError("MAX_QUARANTINE_SHARE must be a number") from e
+
+    if not 0 <= max_quarantine_share <= 1:
+        raise ValueError("MAX_QUARANTINE_SHARE must be between 0 and 1")
+
     return EnvConfig(
         bronze_base_dir=bronze_base_dir,
         silver_base_dir=silver_base_dir,
-        quarantine_base_dir=quarantine_base_dir
+        quarantine_base_dir=quarantine_base_dir,
+        max_quarantine_share=max_quarantine_share
     )
 
 
@@ -83,7 +102,8 @@ def read_bronze(spark: SparkSession,
 def metadata_columns(alias: str) -> list[Column]:
     return [
         functions.col(f"{alias}.ingest_ts").try_cast("timestamp").alias("ingest_ts"),
-        functions.col(f"{alias}.source_file").alias("source_file")
+        functions.col(f"{alias}.source_file").alias("source_file"),
+        clean_text(f"{alias}.batch_id").alias("batch_id")
     ]
 
 
@@ -165,6 +185,7 @@ def validate_airports_df(df_silver: DataFrame) -> DataFrame:
         .when(~is_iata_valid(), "iata_missing")
         .when(~is_tz_valid(), "tz_missing")
         .when(~is_coordinates_valid(), "coordinates_missing")
+        .when(~is_batch_id_valid(), "batch_id_missing")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
 
@@ -284,6 +305,7 @@ def validate_aircrafts_df(df_silver: DataFrame) -> DataFrame:
         .when(~is_record_type_valid(), "record_type_unknown")
         .when(~is_n_number_valid(), "n_number_invalid")
         .when(~is_acftref_code_valid(), "acftref_code_missing")
+        .when(~is_batch_id_valid(), "batch_id_missing")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
 
@@ -302,6 +324,7 @@ def store_aircrafts_silver(df_checked: DataFrame,
         "cert_issue_date",
         "ingest_ts",
         "source_file",
+        "batch_id",
         "partition",
         "offset"
     )
@@ -326,6 +349,7 @@ def store_aircrafts_silver(df_checked: DataFrame,
         "no_seats",
         "ingest_ts",
         "source_file",
+        "batch_id",
         "partition",
         "offset"
     )
@@ -508,6 +532,7 @@ def validate_flights_df(df_silver: DataFrame) -> DataFrame:
         .when(~is_delay_present_when_operated(), "delay_missing_operated")
         .when(~is_origin_known(), "unknown_origin_airport")
         .when(~is_destination_known(), "unknown_dest_airport")
+        .when(~is_batch_id_valid(), "batch_id_missing")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
 
@@ -527,7 +552,7 @@ def crs_dep_local() -> Column:
     return date_and_time.try_cast("timestamp")
 
 
-# write the good rows as parquet into silver (overwrite, so a rerun gives the same result)
+# write the good rows as parquet into silver, one folder per batch_id (overwrite, so a rerun gives the same result)
 def store_flights_silver(df_checked: DataFrame,
                          silver_path: str) -> None:
     # keep only the good rows and convert coumns
@@ -541,18 +566,20 @@ def store_flights_silver(df_checked: DataFrame,
         .drop("reject_reason")
         .drop("key")
         .drop("value")
+        .repartition("batch_id")
     )
 
     (df_prepared.write
      .format("parquet")
      .option("path", silver_path)
+     .partitionBy("batch_id")
      .mode("overwrite")
      .save())
 
 
 ## QUARANTINE
 
-# write the rejected rows into quarantine
+# write the rejected rows into quarantine, one folder per batch_id
 def store_quarantine(df_checked: DataFrame,
                      quarantine_path: str) -> None:
     df_rejected = (
@@ -560,17 +587,44 @@ def store_quarantine(df_checked: DataFrame,
         .filter(functions.col("reject_reason").isNotNull())
         .select(
             "reject_reason",
+            "batch_id",
             "value",
             "partition",
             "offset"
         )
+        # one file per batch_id instead of one per spark partition
+        .repartition("batch_id")
     )
 
     (df_rejected.write
      .format("parquet")
      .option("path", quarantine_path)
+     .partitionBy("batch_id")
      .mode("overwrite")
      .save())
+
+
+## QUALITY GATE
+
+# rule: no batch has more than max_share rejected rows, otherwise silver is not written
+def check_quarantine_share(df_checked: DataFrame,
+                           max_share: float) -> dict:
+    # share of rejected rows per batch_id, i.e. {"2024-07": 0.012}
+    rows = (df_checked
+            .groupBy("batch_id")
+            .agg(functions.avg(functions.col("reject_reason").isNotNull().cast("double")).alias("share"))
+            .collect())
+    shares = {row["batch_id"]: row["share"] for row in rows}
+
+    too_many = []
+    for batch_id, share in shares.items():
+        if share > max_share:
+            too_many.append(f"batch {batch_id} has {share:.2%} rejected rows")
+
+    if len(too_many) > 0:
+        raise QualityGateException(f"{', '.join(too_many)} (limit {max_share:.2%}), silver not written")
+
+    return shares
 
 
 ## KEEP NEWEST
@@ -597,6 +651,11 @@ def keep_newest(df_silver: DataFrame) -> DataFrame:
 # rule 0 (all datasets): the message says when it was sent (keep_newest needs it)
 def is_ingest_ts_valid() -> Column:
     return functions.col("ingest_ts").isNotNull()
+
+
+# rule 0 (all datasets): the message says which batch it belongs to (the quality gate needs it)
+def is_batch_id_valid() -> Column:
+    return functions.col("batch_id").isNotNull()
 
 
 def main() -> int:
@@ -633,14 +692,20 @@ def main() -> int:
 
         df_checked = df_checked.cache()
 
+        # write the rejected rows first
+        store_quarantine(df_checked, quarantine_path)
+
+        # quality gate (flights only): too many rejected rows in a month stops the run before silver
+        if dataset == "flights":
+            shares = check_quarantine_share(df_checked, env.max_quarantine_share)
+            print(f"bronze_to_silver: {dataset}: rejected share per batch {shares}")
+
         if dataset == "airports":
             store_airports_silver(df_checked, silver_path)
         elif dataset == "aircrafts":
             store_aircrafts_silver(df_checked, silver_path)
         else:
             store_flights_silver(df_checked, silver_path)
-
-        store_quarantine(df_checked, quarantine_path)
 
         # number of rows per reject_reason (None = good rows)
         rows = df_checked.groupBy("reject_reason").count().collect()
@@ -653,7 +718,7 @@ def main() -> int:
         print(f"bronze_to_silver: {dataset}: {bronze_rows} bronze rows, {silver_rows} written to {silver_path}, "
               f"{sum(rejected.values())} rejected {rejected}")
 
-        quarantine_rows = spark.read.parquet(quarantine_path).count()
+        quarantine_rows = sum(rejected.values())
         print(f"bronze_to_silver: {dataset}: {quarantine_rows} written to {quarantine_path}")
 
         return os.EX_OK
@@ -661,6 +726,10 @@ def main() -> int:
     except UsageError as e:
         print(f"usage error: {e}")
         return os.EX_USAGE
+
+    except QualityGateException as e:
+        print(f"quality gate failed: {e}")
+        return os.EX_DATAERR
 
     except ValueError as e:
         print(f"invalid .env file: {e}")
