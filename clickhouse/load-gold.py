@@ -7,19 +7,16 @@ import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from pathlib import Path
 
 TABLES = ["training", "features"]
 DATABASE = "machinelearning"
-
-ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
-CLICKHOUSE_URL = "http://127.0.0.1:8123/?wait_end_of_query=1"
 
 
 ## ENV & CLI
 
 @dataclass(frozen=True)
 class EnvConfig:
+    clickhouse_host: str
     clickhouse_user: str
     clickhouse_password: str
 
@@ -37,23 +34,22 @@ class CheckFailedException(Exception):
 
 
 # validate contents from .env file
+# validate contents from .env file
 def validate_env() -> EnvConfig:
-    clickhouse_user = ""
-    clickhouse_password = ""
-    if ENV_FILE.is_file():
-        for line in ENV_FILE.read_text().splitlines():
-            if line.startswith("CLICKHOUSE_USER="):
-                clickhouse_user = line.split("=", 1)[1].strip()
-            if line.startswith("CLICKHOUSE_PASSWORD="):
-                clickhouse_password = line.split("=", 1)[1].strip()
+    clickhouse_host = os.environ.get("CLICKHOUSE_HOST")
+    if not clickhouse_host:
+        raise ValueError("CLICKHOUSE_HOST not set in .env file")
 
+    clickhouse_user = os.environ.get("CLICKHOUSE_USER")
     if not clickhouse_user:
         raise ValueError("CLICKHOUSE_USER not set in .env file")
 
+    clickhouse_password = os.environ.get("CLICKHOUSE_PASSWORD")
     if not clickhouse_password:
         raise ValueError("CLICKHOUSE_PASSWORD not set in .env file")
 
     return EnvConfig(
+        clickhouse_host=clickhouse_host,
         clickhouse_user=clickhouse_user,
         clickhouse_password=clickhouse_password
     )
@@ -88,7 +84,7 @@ def query(env: EnvConfig,
     # the password goes into a header, never into the url
     login = base64.b64encode(f"{env.clickhouse_user}:{env.clickhouse_password}".encode()).decode()
     request = urllib.request.Request(
-        CLICKHOUSE_URL,
+        f"http://{env.clickhouse_host}:8123/?wait_end_of_query=1",
         data=sql.encode(),
         method="POST",
         headers={"Authorization": f"Basic {login}"})
