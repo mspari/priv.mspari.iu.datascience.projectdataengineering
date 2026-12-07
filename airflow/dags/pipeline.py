@@ -8,9 +8,9 @@ from airflow.providers.standard.sensors.external_task import ExternalTaskSensor
 from airflow.sdk import CronDataIntervalTimetable, TaskGroup, dag
 from docker.types import Mount
 
-# the images and the network that docker compose created for this project
-INGEST_IMAGE = "projectdataengineering-dlmdsede02-ingest-{dataset}"
-NETWORK = "projectdataengineering-dlmdsede02_default"
+# the images and the network from docker-compose.yaml (fixed names, independent of the project name)
+INGEST_IMAGE = "dlmdsede02/ingest-{dataset}:1.0"
+NETWORK = "dlmdsede02"
 
 # reference datasets: silver/airports is needed by every monthly run (time zones)
 REFERENCE_DATASETS = [

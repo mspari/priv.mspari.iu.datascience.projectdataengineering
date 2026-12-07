@@ -28,7 +28,9 @@ docker compose down -v && docker compose up -d
 
 ### Ingest (flights, airports, aircrafts)
 
-Reads the source files from `./data` and sends each row as a message to Kafka. The flights ingest takes a month (`YYYY-MM`) as argument.
+Reads the source files and sends each row as a message to Kafka. The flights ingest takes a month (`YYYY-MM`) as argument.
+
+The ingest services (manual and Airflow) read from the volume `ingest-data`, which `data-init` fills with a copy of `./data`. After adding or changing files in `./data`, copy them again with `docker compose up data-init`.
 
 ```bash
 docker compose build ingest-flights ingest-airports ingest-aircrafts

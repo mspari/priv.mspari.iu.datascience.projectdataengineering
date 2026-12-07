@@ -80,67 +80,89 @@ services:
         host_ip: 127.0.0.1
         protocol: tcp
 
-  # TODO review
-  # [ON-DEMAND] ingest-service for flights data
-  # read from parquet files and send each row as message to kafka
-  # -> docker compose run --rm --name ingest-flights ingest-flights 2024-07
-  ingest-flights:
-    # TODO review
-    build: ./ingest/flights
-    container_name: ingest-flights
-    # TODO review
-    profiles: [ "ingest" ]
-    # TODO review
-    depends_on:
-      # start only after kafka-init has created the topics
-      kafka-init:
-        condition: service_completed_successfully
-    # TODO review
-    env_file: ./ingest/flights/.env
-    # TODO review
+  # [INIT] copy ./data into the volume ingest-data
+  # ingest services read from this volume, so they don't depend on the host file system
+  data-init:
+    container_name: data-init
+    image: alpine:3.22
+    restart: "no"
     volumes:
       - type: bind
         source: ./data
+        target: /source
+        read_only: true
+      - type: volume
+        source: ingest-data
+        target: /data
+    command: [ "cp", "-r", "/source/.", "/data/" ]
+
+  # [TRIGGERED] ingest service for flights data
+  # read one month from ./data/flights and send each row as message to kafka (topic flights.raw)
+  ingest-flights:
+    container_name: ingest-flights
+    # use custom image, built from ./ingest/flights/Dockerfile
+    build: ./ingest/flights
+    image: dlmdsede02/ingest-flights:1.0
+    # not started by "docker compose up", only by "docker compose run"
+    profiles: [ "ingest" ]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      data-init:
+        condition: service_completed_successfully
+    env_file: ./ingest/flights/.env
+    volumes:
+      # source files, copied from ./data by data-init (the same volume airflow mounts)
+      - type: volume
+        source: ingest-data
         target: /data
         read_only: true
 
   # TODO review
-  # [ON-DEMAND] ingest-service for airports data
-  # read airports.dat and send each airport as message to kafka
-  # -> docker compose run --rm --name ingest-airports ingest-airports
+  # [TRIGGERED] ingest service for airports data
+  # read ./data/airports (airports.dat) and send each row as message to kafka (topic airports.raw)
   ingest-airports:
-    build: ./ingest/airports
     # TODO review
     container_name: ingest-airports
+    # use custom image, built from ./ingest/airports/Dockerfile
+    build: ./ingest/airports
+    image: dlmdsede02/ingest-airports:1.0
+    # not started by "docker compose up", only by "docker compose run"
     profiles: [ "ingest" ]
     depends_on:
-      # start only after kafka-init has created the topics
       kafka-init:
+        condition: service_completed_successfully
+      data-init:
         condition: service_completed_successfully
     env_file: ./ingest/airports/.env
     volumes:
-      - type: bind
-        source: ./data
+      # source files, copied from ./data by data-init (the same volume airflow mounts)
+      - type: volume
+        source: ingest-data
         target: /data
         read_only: true
 
   # TODO review
-  # [ON-DEMAND] ingest-service for aircrafts data
-  # read data from files (master + acftref) and send each row as message to kafka
-  # -> docker compose run --rm --name ingest-aircrafts ingest-aircrafts
+  # [TRIGGERED] ingest service for aircrafts data
+  # read ./data/aircrafts (faa master + acftref) and send each row as message to kafka (topic aircrafts.raw)
   ingest-aircrafts:
-    # TODO review
-    build: ./ingest/aircrafts
     container_name: ingest-aircrafts
+    # TODO review
+    # use custom image, built from ./ingest/aircrafts/Dockerfile
+    build: ./ingest/aircrafts
+    image: dlmdsede02/ingest-aircrafts:1.0
+    # not started by "docker compose up", only by "docker compose run"
     profiles: [ "ingest" ]
     depends_on:
-      # start only after kafka-init has created the topics
       kafka-init:
+        condition: service_completed_successfully
+      data-init:
         condition: service_completed_successfully
     env_file: ./ingest/aircrafts/.env
     volumes:
-      - type: bind
-        source: ./data
+      # source files, copied from ./data by data-init (the same volume airflow mounts)
+      - type: volume
+        source: ingest-data
         target: /data
         read_only: true
 
@@ -186,7 +208,7 @@ services:
       start_period: 10s
 
   # TODO review
-  # [INIT] init rustfs once it's healthy (one-shot)
+  # [INIT] init rustfs once it's healthy
   # create buckets in rustfs and one user per service (spark, clickhouse, duckdb)
   rustfs-init:
     # https://github.com/rustfs/cli (rc: s3 + admin client for rustfs)
@@ -310,9 +332,8 @@ services:
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
 
   # TODO review
-  # [ON-DEMAND] one-shot spark job runner
+  # [TRIGGERED] one-shot spark job runner
   # the driver runs here, the executors on the workers
-  # -> docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-to-bronze.py flights
   spark-submit:
     # the image built by spark-master, never pulled
     image: dlmdsede02/spark:1.0
@@ -393,23 +414,6 @@ services:
       start_period: 10s
 
   # TODO review
-  # [INIT] copy ./data into the volume ingest-data for airflow (one-shot)
-  data-init:
-    # TODO review
-    image: alpine:3.22
-    container_name: data-init
-    restart: "no"
-    volumes:
-      - type: bind
-        source: ./data
-        target: /source
-        read_only: true
-      - type: volume
-        source: ingest-data
-        target: /data
-    command: [ "sh", "-c", "cp -r /source/. /data/" ]
-
-  # TODO review
   # airflow in one container: web ui, scheduler and dag processor
   # => http://localhost:8130
   airflow:
@@ -477,6 +481,12 @@ services:
         source: ./clickhouse
         target: /opt/airflow/clickhouse
         read_only: true
+
+# TODO review
+# default network with a fixed name: airflow starts the ingest containers in it (NETWORK in pipeline.py)
+networks:
+  default:
+    name: dlmdsede02
 
 # TODO review
 # named volumes: managed by Docker, outside the containers
