@@ -118,11 +118,9 @@ services:
         target: /data
         read_only: true
 
-  # TODO review
   # [TRIGGERED] ingest service for airports data
   # read ./data/airports (airports.dat) and send each row as message to kafka (topic airports.raw)
   ingest-airports:
-    # TODO review
     container_name: ingest-airports
     # use custom image, built from ./ingest/airports/Dockerfile
     build: ./ingest/airports
