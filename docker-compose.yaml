@@ -1,5 +1,7 @@
+# TODO review
 name: projectdataengineering-dlmdsede02
 
+# TODO review
 # cleanup
 # docker compose down -v && docker compose up -d
 
@@ -15,8 +17,10 @@ name: projectdataengineering-dlmdsede02
 # run spark job (gold)
 # docker compose build spark-master && docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/silver-to-gold.py 2024-Q4
 
+# TODO review
 services:
 
+  # TODO review
   # message broker
   # ingest-scripts send messages to kafka, which are then consumed by spark jobs
   kafka:
@@ -28,17 +32,21 @@ services:
       CLUSTER_ID: NgCEc67wR5CV6tNkKcFHRw
       # once one KAFKA_ param is set, defaults are disabled
       KAFKA_NODE_ID: 1
+      # TODO review
       KAFKA_PROCESS_ROLES: broker,controller
+      # TODO review
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # TODO review
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # TODO review
       # disable automatic creation of topics, i.e. when having typos
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       # retention of 35 days, each 24 hours
@@ -56,6 +64,7 @@ services:
       retries: 10
       start_period: 10s
 
+  # TODO review
   # [INIT] init kafka once it's healthy (one-shot)
   # create topics
   kafka-init:
@@ -71,8 +80,10 @@ services:
         source: ./kafka/kafka-init.sh
         target: /init/kafka-init.sh
         read_only: true
+    # TODO review
     entrypoint: [ "bash", "/init/kafka-init.sh" ]
 
+  # TODO review
   # [DEBUG] web ui for kafka
   # => http://localhost:8091/ui/clusters/kafka-ui/all-topics
   kafka-ui:
@@ -85,37 +96,47 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: kafka-ui
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      # TODO review
       KAFKA_CLUSTERS_0_READONLY: "true"
     ports:
       # allow reaching via local machine
       - target: 8080
         published: 8091
+        # TODO review
         host_ip: 127.0.0.1
         protocol: tcp
 
+  # TODO review
   # [ON-DEMAND] ingest-service for flights data
   # read from parquet files and send each row as message to kafka
   # -> docker compose run --rm --name ingest-flights ingest-flights 2024-07
   ingest-flights:
+    # TODO review
     build: ./ingest/flights
     container_name: ingest-flights
+    # TODO review
     profiles: [ "ingest" ]
+    # TODO review
     depends_on:
       # start only after kafka-init has created the topics
       kafka-init:
         condition: service_completed_successfully
+    # TODO review
     env_file: ./ingest/flights/.env
+    # TODO review
     volumes:
       - type: bind
         source: ./data
         target: /data
         read_only: true
 
+  # TODO review
   # [ON-DEMAND] ingest-service for airports data
   # read airports.dat and send each airport as message to kafka
   # -> docker compose run --rm --name ingest-airports ingest-airports
   ingest-airports:
     build: ./ingest/airports
+    # TODO review
     container_name: ingest-airports
     profiles: [ "ingest" ]
     depends_on:
@@ -129,10 +150,12 @@ services:
         target: /data
         read_only: true
 
+  # TODO review
   # [ON-DEMAND] ingest-service for aircrafts data
   # read data from files (master + acftref) and send each row as message to kafka
   # -> docker compose run --rm --name ingest-aircrafts ingest-aircrafts
   ingest-aircrafts:
+    # TODO review
     build: ./ingest/aircrafts
     container_name: ingest-aircrafts
     profiles: [ "ingest" ]
@@ -147,6 +170,7 @@ services:
         target: /data
         read_only: true
 
+  # TODO review
   # data storage
   # s3 storage used to store data in stages (parquet format)
   # => http://localhost:9001/rustfs/console/browser/
@@ -156,6 +180,7 @@ services:
     image: rustfs/rustfs:1.0.4
     container_name: rustfs
     environment:
+      # TODO review
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
       RUSTFS_ADDRESS: ":9000"
@@ -166,6 +191,7 @@ services:
       - type: volume
         source: rustfs-data
         target: /data
+    # TODO review
     ports:
       # allow reaching via local machine
       # S3 API
@@ -178,6 +204,7 @@ services:
         published: 9001
         host_ip: 127.0.0.1
         protocol: tcp
+    # TODO review
     healthcheck:
       test: [ "CMD", "curl", "-sf", "http://127.0.0.1:9000/health" ]
       interval: 10s
@@ -185,6 +212,7 @@ services:
       retries: 10
       start_period: 10s
 
+  # TODO review
   # [INIT] init rustfs once it's healthy (one-shot)
   # create buckets in rustfs and one user per service (spark, clickhouse, duckdb)
   rustfs-init:
@@ -195,6 +223,7 @@ services:
       rustfs:
         condition: service_healthy
     environment:
+      # TODO review
       # admin key: only rustfs-init uses it
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
@@ -206,13 +235,16 @@ services:
       RUSTFS_DUCKDB_SECRET_KEY: ${RUSTFS_DUCKDB_SECRET_KEY:?set in .env}
     restart: "no"
     volumes:
+      # TODO review
       # mount init-file and policies, but read-only
       - type: bind
         source: ./rustfs
         target: /init
         read_only: true
+    # TODO review
     entrypoint: [ "sh", "/init/rustfs-init.sh" ]
 
+  # TODO review
   # [DEBUG] query engine for data in rustfs
   duckdb:
     image: duckdb/duckdb:2.0.0
@@ -222,6 +254,7 @@ services:
         condition: service_completed_successfully
     environment:
       RUSTFS_ENDPOINT_URL: rustfs:9000
+      # TODO review
       RUSTFS_DUCKDB_ACCESS_KEY: ${RUSTFS_DUCKDB_ACCESS_KEY:?set in .env}
       RUSTFS_DUCKDB_SECRET_KEY: ${RUSTFS_DUCKDB_SECRET_KEY:?set in .env}
     volumes:
@@ -233,24 +266,29 @@ services:
       - type: volume
         source: duckdb-extensions
         target: /root/.duckdb
+    # TODO review
     command: [ "/duckdb", "-init", "/init/duckdb-init.sql" ]
 
+  # TODO review
   # spark cluster: one master, two workers
   # the master hands the work of a job to the workers
   # => http://localhost:8090
   spark-master:
     build: ./spark
+    # TODO review
     # name the image, so others can use it without rebuilding
     image: dlmdsede02/spark:1.0
     container_name: spark-master
     hostname: spark-master
     # port 7077, web ui 8080
     command: [ "spark-class", "org.apache.spark.deploy.master.Master" ]
+    # TODO review
     ports:
       - target: 8080
         published: 8090
         host_ip: 127.0.0.1
         protocol: tcp
+    # TODO review
     healthcheck:
       test: [ "CMD-SHELL", "curl -fsS http://localhost:8080/json/ | grep -q ALIVE" ]
       interval: 10s
@@ -258,6 +296,7 @@ services:
       retries: 10
       start_period: 10s
 
+  # TODO review
   # first worker
   spark-worker-1:
     image: dlmdsede02/spark:1.0
@@ -270,12 +309,15 @@ services:
         condition: service_healthy
     command: [ "spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077" ]
     environment:
+      # TODO review
       # what this worker offers to the jobs
       SPARK_WORKER_MEMORY: 2g
       SPARK_WORKER_CORES: 2
+      # TODO review
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
 
+  # TODO review
   # second worker
   spark-worker-2:
     image: dlmdsede02/spark:1.0
@@ -294,6 +336,7 @@ services:
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
 
+  # TODO review
   # [ON-DEMAND] one-shot spark job runner
   # the driver runs here, the executors on the workers
   # -> docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-to-bronze.py flights
@@ -302,16 +345,19 @@ services:
     image: dlmdsede02/spark:1.0
     pull_policy: never
     container_name: spark-submit
+    # TODO review
     profiles: [ "jobs" ]
     depends_on:
       kafka-init:
         condition: service_completed_successfully
       rustfs-init:
         condition: service_completed_successfully
+      # TODO review
       spark-worker-1:
         condition: service_started
       spark-worker-2:
         condition: service_started
+    # TODO review
     env_file: ./spark/.env
     environment:
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
@@ -323,6 +369,7 @@ services:
         read_only: true
     entrypoint: [ "spark-submit", "--master", "spark://spark-master:7077" ]
 
+  # TODO review
   # serving layer
   # database, which is accessed via the ml app
   # => http://localhost:8123/play
@@ -331,10 +378,14 @@ services:
     image: clickhouse/clickhouse-server:26.8
     container_name: clickhouse
     environment:
+      # TODO review
       CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
+      # TODO review
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+      # TODO review
       CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:?set in .env}
+      # TODO review
       RUSTFS_CLICKHOUSE_ACCESS_KEY: ${RUSTFS_CLICKHOUSE_ACCESS_KEY:?set in .env}
       RUSTFS_CLICKHOUSE_SECRET_KEY: ${RUSTFS_CLICKHOUSE_SECRET_KEY:?set in .env}
     volumes:
@@ -342,10 +393,12 @@ services:
         source: clickhouse-data
         target: /var/lib/clickhouse
       - type: bind
+        # TODO review
         source: ./clickhouse/init-schema.sql
         target: /docker-entrypoint-initdb.d/init-schema.sql
         read_only: true
       - type: bind
+        # TODO review
         source: ./clickhouse/init-namedcollections.xml
         target: /etc/clickhouse-server/config.d/named_collections.xml
         read_only: true
@@ -353,6 +406,7 @@ services:
         source: ./clickhouse/init-user.xml
         target: /etc/clickhouse-server/users.d/user.xml
         read_only: true
+    # TODO review
     ports:
       - target: 8123
         published: 8123
@@ -365,8 +419,10 @@ services:
       retries: 10
       start_period: 10s
 
+  # TODO review
   # [INIT] copy ./data into the volume ingest-data for airflow (one-shot)
   data-init:
+    # TODO review
     image: alpine:3.22
     container_name: data-init
     restart: "no"
@@ -380,11 +436,13 @@ services:
         target: /data
     command: [ "sh", "-c", "cp -r /source/. /data/" ]
 
+  # TODO review
   # airflow in one container: web ui, scheduler and dag processor
   # => http://localhost:8080
   airflow:
     build:
       context: ./airflow
+      # TODO review
       # build the spark image first: the airflow image copies spark from it
       additional_contexts:
         dlmdsede02/spark:1.0: "service:spark-master"
@@ -401,13 +459,16 @@ services:
         condition: service_started
       spark-worker-2:
         condition: service_started
+    # TODO review
     # create the database, the pool "spark" (one spark job at a time), then start airflow
     command: [ "bash", "-c", "airflow db migrate && airflow pools set spark 1 'one spark job at a time' && airflow standalone" ]
     env_file: ./spark/.env
     environment:
+      # TODO review
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
       CLICKHOUSE_HOST: clickhouse
+      # TODO review
       CLICKHOUSE_ADMIN_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
       CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
     ports:
@@ -420,6 +481,7 @@ services:
         source: airflow-data
         target: /opt/airflow
       - type: bind
+        # TODO review
         source: ./airflow/passwords.json
         target: /opt/airflow/simple_auth_manager_passwords.json.generated
       - type: bind
@@ -427,6 +489,7 @@ services:
         target: /opt/airflow/dags
         read_only: true
       - type: bind
+        # TODO review
         source: /var/run/docker.sock
         target: /var/run/docker.sock
       - type: bind
@@ -442,8 +505,10 @@ services:
         target: /opt/airflow/clickhouse
         read_only: true
 
+# TODO review
 # named volumes: managed by Docker, outside the containers
 volumes:
+  # TODO review
   kafka-data:
     name: kafka-data
   rustfs-data:
@@ -452,7 +517,9 @@ volumes:
     name: duckdb-extensions
   clickhouse-data:
     name: clickhouse-data
+  # TODO review
   ingest-data:
     name: ingest-data
+  # TODO review
   airflow-data:
     name: airflow-data
