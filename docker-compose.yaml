@@ -162,18 +162,19 @@ services:
         target: /data
         read_only: true
 
-  # TODO review
-  # data storage
-  # s3 storage used to store data in stages (parquet format)
+  # [BASE-CONTAINER] s3 storage (data lake)
+  # spark jobs write the stages (bronze, silver, gold) as parquet files, clickhouse and duckdb read them
   # => http://localhost:8090/rustfs/console/browser/
   rustfs:
+    container_name: rustfs
     # https://docs.rustfs.com/en/installation/container/docker
     image: rustfs/rustfs:1.0.4
-    container_name: rustfs
     environment:
-      # TODO review
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      # root (admin) key: only used by rustfs-init, every service gets its own user
+      # -> rustfs only reads RUSTFS_ACCESS_KEY / RUSTFS_SECRET_KEY
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ADMIN_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_ADMIN_SECRET_KEY:?set in .env}
+      # two ports: 9000 for the s3 api (spark, clickhouse, duckdb), 9001 for the web console
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ADDRESS: ":9001"
       RUSTFS_CONSOLE_ENABLE: "true"
@@ -182,20 +183,12 @@ services:
       - type: volume
         source: rustfs-data
         target: /data
-    # TODO review
     ports:
-      # allow reaching via local machine
-      # web console
+      # allow reaching the web console via local machine
       - target: 9001
         published: 8090
         host_ip: 127.0.0.1
         protocol: tcp
-      # S3 API
-      - target: 9000
-        published: 8100
-        host_ip: 127.0.0.1
-        protocol: tcp
-    # TODO review
     healthcheck:
       test: [ "CMD-SHELL", "wget -O- http://127.0.0.1:9000/health" ]
       interval: 10s
@@ -203,49 +196,52 @@ services:
       retries: 10
       start_period: 10s
 
-  # TODO review
   # [INIT] init rustfs once it's healthy
-  # create buckets in rustfs and one user per service (spark, clickhouse, duckdb)
+  # create the buckets and one user per service (duckdb, spark, clickhouse)
   rustfs-init:
-    # https://github.com/rustfs/cli (rc: s3 + admin client for rustfs)
-    image: rustfs/rc:v0.1.38
     container_name: rustfs-init
+    # https://github.com/rustfs/cli
+    image: rustfs/rc:v0.1.38
     depends_on:
       rustfs:
         condition: service_healthy
+    restart: "no"
+    env_file: ./rustfs/.env
     environment:
-      # TODO review
-      # admin key: only rustfs-init uses it
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      # root (admin) key: to create the buckets and users
+      RUSTFS_ADMIN_ACCESS_KEY: ${RUSTFS_ADMIN_ACCESS_KEY:?set in .env}
+      RUSTFS_ADMIN_SECRET_KEY: ${RUSTFS_ADMIN_SECRET_KEY:?set in .env}
+      # keys of the service users
+      RUSTFS_DUCKDB_ACCESS_KEY: ${RUSTFS_DUCKDB_ACCESS_KEY:?set in .env}
+      RUSTFS_DUCKDB_SECRET_KEY: ${RUSTFS_DUCKDB_SECRET_KEY:?set in .env}
       RUSTFS_SPARK_ACCESS_KEY: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       RUSTFS_SPARK_SECRET_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
       RUSTFS_CLICKHOUSE_ACCESS_KEY: ${RUSTFS_CLICKHOUSE_ACCESS_KEY:?set in .env}
       RUSTFS_CLICKHOUSE_SECRET_KEY: ${RUSTFS_CLICKHOUSE_SECRET_KEY:?set in .env}
-      RUSTFS_DUCKDB_ACCESS_KEY: ${RUSTFS_DUCKDB_ACCESS_KEY:?set in .env}
-      RUSTFS_DUCKDB_SECRET_KEY: ${RUSTFS_DUCKDB_SECRET_KEY:?set in .env}
-    restart: "no"
     volumes:
-      # TODO review
-      # mount init-file and policies, but read-only
+      # mount init-file, but read-only (to make it available to the container)
       - type: bind
-        source: ./rustfs
-        target: /init
+        source: ./rustfs/rustfs-init.sh
+        target: /init/rustfs-init.sh
         read_only: true
-    # TODO review
+      # mount the policies (one per service user), but read-only
+      - type: bind
+        source: ./rustfs/policies
+        target: /init/policies
+        read_only: true
     entrypoint: [ "sh", "/init/rustfs-init.sh" ]
 
-  # TODO review
-  # [DEBUG] query engine for data in rustfs
+  # [DEBUG] sql cli for the data in rustfs
+  # query the parquet files of the stages (read-only)
   duckdb:
-    image: duckdb/duckdb:2.0.0
     container_name: duckdb
+    # https://github.com/duckdb/duckdb-docker
+    image: duckdb/duckdb:2.0.0
     depends_on:
       rustfs-init:
         condition: service_completed_successfully
+    env_file: ./duckdb/.env
     environment:
-      RUSTFS_ENDPOINT_URL: rustfs:9000
-      # TODO review
       RUSTFS_DUCKDB_ACCESS_KEY: ${RUSTFS_DUCKDB_ACCESS_KEY:?set in .env}
       RUSTFS_DUCKDB_SECRET_KEY: ${RUSTFS_DUCKDB_SECRET_KEY:?set in .env}
     volumes:
@@ -253,17 +249,12 @@ services:
         source: ./duckdb/duckdb-init.sql
         target: /init/duckdb-init.sql
         read_only: true
-      # mount a volume for the extensions, so they survive "docker compose down"
-      - type: volume
-        source: duckdb-extensions
-        target: /root/.duckdb
-    # TODO review
     command: [ "/duckdb", "-init", "/init/duckdb-init.sql" ]
 
   # TODO review
   # spark cluster: one master, two workers
   # the master hands the work of a job to the workers
-  # => http://localhost:8110
+  # => http://localhost:8100
   spark-master:
     build: ./spark
     # TODO review
@@ -276,7 +267,7 @@ services:
     # TODO review
     ports:
       - target: 8080
-        published: 8110
+        published: 8100
         host_ip: 127.0.0.1
         protocol: tcp
     # TODO review
@@ -362,7 +353,7 @@ services:
   # TODO review
   # serving layer
   # database, which is accessed via the ml app
-  # => http://localhost:8120/play
+  # => http://localhost:8110/play
   clickhouse:
     # https://clickhouse.com/docs/clickstack/deployment/docker-compose
     image: clickhouse/clickhouse-server:26.8
@@ -399,7 +390,7 @@ services:
     # TODO review
     ports:
       - target: 8123
-        published: 8120
+        published: 8110
         host_ip: 127.0.0.1
         protocol: tcp
     healthcheck:
@@ -411,7 +402,7 @@ services:
 
   # TODO review
   # airflow in one container: web ui, scheduler and dag processor
-  # => http://localhost:8130
+  # => http://localhost:8120
   airflow:
     build:
       context: ./airflow
@@ -446,7 +437,7 @@ services:
       CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
     ports:
       - target: 8080
-        published: 8130
+        published: 8120
         host_ip: 127.0.0.1
         protocol: tcp
     volumes:
@@ -492,8 +483,6 @@ volumes:
     name: kafka-data
   rustfs-data:
     name: rustfs-data
-  duckdb-extensions:
-    name: duckdb-extensions
   clickhouse-data:
     name: clickhouse-data
   # TODO review

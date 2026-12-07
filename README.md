@@ -9,10 +9,9 @@ Bound to `127.0.0.1` only. Host ports go up in steps of 10, following the data f
 |---|---|
 | Kafka UI | http://localhost:8080/ui/clusters/kafka/all-topics |
 | RustFS console | http://localhost:8090/rustfs/console/browser/ |
-| RustFS S3 API | http://localhost:8100 |
-| Spark master | http://localhost:8110 |
-| ClickHouse (play) | http://localhost:8120/play |
-| Airflow | http://localhost:8130 |
+| Spark master | http://localhost:8100 |
+| ClickHouse (play) | http://localhost:8110/play |
+| Airflow | http://localhost:8120 |
 
 ## Manual runs
 
@@ -65,4 +64,16 @@ Takes a quarter (`YYYY-QN`) as argument.
 ```bash
 docker compose build spark-master
 docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/silver-to-gold.py 2024-Q4
+```
+
+### DuckDB (query the data lake)
+
+Opens a SQL prompt with read-only access to all buckets in RustFS. Leave it with `.quit`.
+
+```bash
+docker compose run --rm --name duckdb duckdb
+```
+
+```sql
+SELECT * FROM 's3://gold/**/*.parquet' LIMIT 10;
 ```
