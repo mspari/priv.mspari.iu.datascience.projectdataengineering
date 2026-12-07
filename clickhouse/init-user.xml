@@ -2,9 +2,9 @@
 <!-- ml_reader may only read the tables in machinelearning (the ml app), password from the environment -->
 <clickhouse>
     <users>
-        <user>
+        <admin>
             <named_collection_control>1</named_collection_control>
-        </user>
+        </admin>
         <ml_reader>
             <password from_env="CLICKHOUSE_READER_PASSWORD"/>
             <grants>

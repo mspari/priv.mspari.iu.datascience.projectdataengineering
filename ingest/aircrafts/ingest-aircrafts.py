@@ -216,7 +216,7 @@ def send_row(producer: KafkaProducer,
     # add metadata to the row
     value["ingest_ts"] = metadata.ingest_ts
     value["source_file"] = metadata.source_file
-    row["batch_id"] = metadata.batch_id
+    value["batch_id"] = metadata.batch_id
 
     future = producer.send(
         kafka_topic,

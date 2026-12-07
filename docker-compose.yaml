@@ -186,25 +186,32 @@ services:
       start_period: 10s
 
   # [INIT] init rustfs once it's healthy (one-shot)
-  # create buckets in rustfs
+  # create buckets in rustfs and one user per service (spark, clickhouse, duckdb)
   rustfs-init:
-    image: amazon/aws-cli:2.39.7
+    # https://github.com/rustfs/cli (rc: s3 + admin client for rustfs)
+    image: rustfs/rc:v0.1.38
     container_name: rustfs-init
     depends_on:
       rustfs:
         condition: service_healthy
     environment:
-      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
-      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
-      AWS_ENDPOINT_URL: http://rustfs:9000
+      # admin key: only rustfs-init uses it
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      RUSTFS_SPARK_ACCESS_KEY: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
+      RUSTFS_SPARK_SECRET_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
+      RUSTFS_CLICKHOUSE_ACCESS_KEY: ${RUSTFS_CLICKHOUSE_ACCESS_KEY:?set in .env}
+      RUSTFS_CLICKHOUSE_SECRET_KEY: ${RUSTFS_CLICKHOUSE_SECRET_KEY:?set in .env}
+      RUSTFS_DUCKDB_ACCESS_KEY: ${RUSTFS_DUCKDB_ACCESS_KEY:?set in .env}
+      RUSTFS_DUCKDB_SECRET_KEY: ${RUSTFS_DUCKDB_SECRET_KEY:?set in .env}
     restart: "no"
     volumes:
-      # mount init-file, but read-only
+      # mount init-file and policies, but read-only
       - type: bind
-        source: ./rustfs/rustfs-init.sh
-        target: /init/rustfs-init.sh
+        source: ./rustfs
+        target: /init
         read_only: true
-    entrypoint: [ "bash", "/init/rustfs-init.sh" ]
+    entrypoint: [ "sh", "/init/rustfs-init.sh" ]
 
   # [DEBUG] query engine for data in rustfs
   duckdb:
@@ -324,11 +331,12 @@ services:
     image: clickhouse/clickhouse-server:26.8
     container_name: clickhouse
     environment:
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set in .env}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set in .env}
+      CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?set in .env}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:?set in .env}
+      RUSTFS_CLICKHOUSE_ACCESS_KEY: ${RUSTFS_CLICKHOUSE_ACCESS_KEY:?set in .env}
+      RUSTFS_CLICKHOUSE_SECRET_KEY: ${RUSTFS_CLICKHOUSE_SECRET_KEY:?set in .env}
     volumes:
       - type: volume
         source: clickhouse-data
@@ -397,11 +405,11 @@ services:
     command: [ "bash", "-c", "airflow db migrate && airflow pools set spark 1 'one spark job at a time' && airflow standalone" ]
     env_file: ./spark/.env
     environment:
-      AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?set in .env}
-      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?set in .env}
+      AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
+      AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
       CLICKHOUSE_HOST: clickhouse
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?set in .env}
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set in .env}
+      CLICKHOUSE_ADMIN_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
+      CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
     ports:
       - target: 8080
         published: 8080
