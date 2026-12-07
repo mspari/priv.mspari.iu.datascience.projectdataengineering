@@ -475,19 +475,17 @@ networks:
   default:
     name: dlmdsede02
 
-# TODO review
 # named volumes: managed by Docker, outside the containers
 volumes:
-  # TODO review
   kafka-data:
     name: kafka-data
-  rustfs-data:
-    name: rustfs-data
-  clickhouse-data:
-    name: clickhouse-data
-  # TODO review
   ingest-data:
     name: ingest-data
+  rustfs-data:
+    name: rustfs-data
+  # TODO review
+  clickhouse-data:
+    name: clickhouse-data
   # TODO review
   airflow-data:
     name: airflow-data

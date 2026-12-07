@@ -71,7 +71,7 @@ docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/silver-
 Opens a SQL prompt with read-only access to all buckets in RustFS. Leave it with `.quit`.
 
 ```bash
-docker compose run --rm --name duckdb duckdb
+docker compose run --rm duckdb
 ```
 
 ```sql
