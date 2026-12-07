@@ -140,12 +140,10 @@ services:
         target: /data
         read_only: true
 
-  # TODO review
   # [TRIGGERED] ingest service for aircrafts data
   # read ./data/aircrafts (faa master + acftref) and send each row as message to kafka (topic aircrafts.raw)
   ingest-aircrafts:
     container_name: ingest-aircrafts
-    # TODO review
     # use custom image, built from ./ingest/aircrafts/Dockerfile
     build: ./ingest/aircrafts
     image: dlmdsede02/ingest-aircrafts:1.0

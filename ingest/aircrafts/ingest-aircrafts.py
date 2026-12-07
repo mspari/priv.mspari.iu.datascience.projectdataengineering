@@ -1,8 +1,7 @@
 # goal: ingest aircrafts data (faa registry: master + acftref) to kafka
 # executed by: ingest-aircrafts
-import argparse
-import sys
 import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -39,21 +38,18 @@ KEY_FIELDS_ACFTREF = [
 
 
 @dataclass(frozen=True)
-class FaaFile:
+class FAAFile:
     record_type: str
-    default_file_name: str
     columns: list[str]
     key: list[str]
 
 
 # both files go to the same topic, record_type tells them apart
 FAA_FILES = [
-    FaaFile(record_type="master",
-            default_file_name="faa_master.parquet",
+    FAAFile(record_type="master",
             columns=RELEVANT_COLUMNS_MASTER,
             key=KEY_FIELDS_MASTER),
-    FaaFile(record_type="acftref",
-            default_file_name="faa_acftref.parquet",
+    FAAFile(record_type="acftref",
             columns=RELEVANT_COLUMNS_ACFTREF,
             key=KEY_FIELDS_ACFTREF)
 ]
@@ -64,6 +60,8 @@ class EnvConfig:
     kafka_address: str
     kafka_topic: str
     data_dir: str
+    master_file_name: str
+    acftref_file_name: str
     batch_size: int
 
 
@@ -80,72 +78,56 @@ class SendResult:
     failed: list
 
 
-class UsageError(ValueError):
+# missing or invalid value in the .env file
+class ConfigError(Exception):
     pass
-
-
-# argparse would exit on its own, so raise a UsageError instead
-class CliParser(argparse.ArgumentParser):
-    def error(self, message):
-        raise UsageError(f"{message}! {self.format_usage().strip()}")
 
 
 # validate contents from .env file
 def validate_env() -> EnvConfig:
     kafka_address = os.environ.get("KAFKA_ADDRESS")
     if not kafka_address:
-        raise ValueError("KAFKA_ADDRESS not set in .env file")
+        raise ConfigError("KAFKA_ADDRESS not set in .env file")
 
     kafka_topic = os.environ.get("KAFKA_TOPIC")
     if not kafka_topic:
-        raise ValueError("KAFKA_TOPIC not set in .env file")
+        raise ConfigError("KAFKA_TOPIC not set in .env file")
 
     data_dir = os.environ.get("DATA_DIR")
     if not data_dir:
-        raise ValueError("DATA_DIR not set in .env file")
+        raise ConfigError("DATA_DIR not set in .env file")
+
+    master_file_name = os.environ.get("MASTER_FILE_NAME")
+    if not master_file_name:
+        raise ConfigError("MASTER_FILE_NAME not set in .env file")
+
+    acftref_file_name = os.environ.get("ACFTREF_FILE_NAME")
+    if not acftref_file_name:
+        raise ConfigError("ACFTREF_FILE_NAME not set in .env file")
 
     batch_size_raw = os.environ.get("BATCH_SIZE")
     if not batch_size_raw:
-        raise ValueError("BATCH_SIZE not set in .env file")
+        raise ConfigError("BATCH_SIZE not set in .env file")
 
     try:
         batch_size = int(batch_size_raw)
     except ValueError as e:
-        raise ValueError("BATCH_SIZE must be an integer") from e
+        raise ConfigError("BATCH_SIZE must be an integer") from e
 
     if batch_size <= 0:
-        raise ValueError("BATCH_SIZE must be greater than zero")
+        raise ConfigError("BATCH_SIZE must be greater than zero")
 
     return EnvConfig(
         kafka_address=kafka_address,
         kafka_topic=kafka_topic,
         data_dir=data_dir,
+        master_file_name=master_file_name,
+        acftref_file_name=acftref_file_name,
         batch_size=batch_size
     )
 
 
-# only plain file names are allowed, so the path stays inside DATA_DIR
-def plain_file_name(value: str) -> str:
-    if not value or os.path.basename(value) != value:
-        raise argparse.ArgumentTypeError(f"invalid file name '{value}'")
-    return value
-
-
-# read optional file names from command line
-def read_paths_from_cli(data_dir: str) -> list:
-    parser = CliParser(prog="ingest-aircrafts.py")
-    for faa_file in FAA_FILES:
-        parser.add_argument(
-            f"--{faa_file.record_type}",
-            default=faa_file.default_file_name,
-            type=plain_file_name,
-            metavar="FILE_NAME")
-    args = vars(parser.parse_args())
-
-    return [os.path.join(data_dir, args[faa_file.record_type]) for faa_file in FAA_FILES]
-
-
-# create metadata for every message of this run (batch_id = the ingest date, i.e. 2024-10-01)
+# create metadata for every message of this run (batch_id is the ingest date, i.e. 2026-12-07)
 def create_metadata(path: str) -> IngestMetadata:
     now = datetime.now(timezone.utc)
     return IngestMetadata(
@@ -166,9 +148,9 @@ def bootstrap_kafka_producer(kafka_address: str) -> KafkaProducer:
     return producer
 
 
-# send one faa file to kafka
+# read a parquet file and send each row to kafka
 def process_file(path: str,
-                 faa_file: FaaFile,
+                 faa_file: FAAFile,
                  batch_size: int,
                  kafka_topic: str,
                  metadata: IngestMetadata,
@@ -176,13 +158,15 @@ def process_file(path: str,
     parquet_file = pq.ParquetFile(path)
     batches = parquet_file.iter_batches(
         batch_size=batch_size,
-        columns=faa_file.columns)
+        columns=faa_file.columns
+    )
 
     rows = 0
     failed = []
     for curr_batch in batches:
         df_batch = curr_batch.to_pandas(
-            types_mapper=pd.ArrowDtype)
+            types_mapper=pd.ArrowDtype
+        )
 
         for row in df_batch.to_dict("records"):
             rows += 1
@@ -192,23 +176,29 @@ def process_file(path: str,
                 faa_file,
                 row,
                 metadata,
-                failed)
+                failed
+            )
 
-        print(f"aircrafts [{faa_file.record_type}]: {rows} rows sent so far")
+        print(f"aircrafts [{metadata.source_file}]: {rows} rows sent so far")
 
     # ensure all messages are sent before the next file
     producer.flush()
 
-    return SendResult(rows=rows, failed=failed)
+    return SendResult(
+        rows=rows,
+        failed=failed
+    )
 
 
+# send a single row to kafka, with key and metadata
 def send_row(producer: KafkaProducer,
              kafka_topic: str,
-             faa_file: FaaFile,
+             faa_file: FAAFile,
              row: dict,
              metadata: IngestMetadata,
              failed: list) -> None:
-    key = "|".join(str(row[field]) for field in faa_file.key)
+    # build a key for the message by concatenating the values of the key fields
+    key = "_".join(str(row[field]) for field in faa_file.key)
 
     # add record_type to the row (master or acftref)
     value = {"record_type": faa_file.record_type} | row
@@ -221,7 +211,9 @@ def send_row(producer: KafkaProducer,
     future = producer.send(
         kafka_topic,
         key=key,
-        value=value)
+        value=value
+    )
+
     # if the send fails, append the row to the failed list
     future.add_errback(failed.append)
 
@@ -230,7 +222,8 @@ def main() -> int:
     try:
         env = validate_env()
 
-        paths = read_paths_from_cli(env.data_dir)
+        file_names = {"master": env.master_file_name, "acftref": env.acftref_file_name}
+        paths = [os.path.join(env.data_dir, file_names[faa_file.record_type]) for faa_file in FAA_FILES]
 
         # check both files first
         for path in paths:
@@ -242,9 +235,17 @@ def main() -> int:
         failed = []
         for faa_file, path in zip(FAA_FILES, paths):
             metadata = create_metadata(path)
-            exec_result = process_file(path, faa_file, env.batch_size, env.kafka_topic, metadata, producer)
-            print(f"{path}: {exec_result.rows} rows read, {len(exec_result.failed)} failed")
+
+            exec_result = process_file(path,
+                                       faa_file,
+                                       env.batch_size,
+                                       env.kafka_topic,
+                                       metadata,
+                                       producer)
+            print(f"{path}: {exec_result.rows} rows processed, {len(exec_result.failed)} failed")
+
             failed.extend(exec_result.failed)
+        producer.close()
 
         if failed:
             print(f"first error: {failed[0]}")
@@ -252,11 +253,7 @@ def main() -> int:
 
         return os.EX_OK
 
-    except UsageError as e:
-        print(f"usage error: {e}")
-        return os.EX_USAGE
-
-    except ValueError as e:
+    except ConfigError as e:
         print(f"invalid .env file: {e}")
         return os.EX_CONFIG
 
