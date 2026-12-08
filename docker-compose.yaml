@@ -251,26 +251,24 @@ services:
         read_only: true
     command: [ "/duckdb", "-init", "/init/duckdb-init.sql" ]
 
-  # TODO review
-  # spark cluster: one master, two workers
-  # the master hands the work of a job to the workers
+  # [BASE-CONTAINER] spark master (cluster: one master, two workers)
+  # hands the work of a spark job to the workers
   # => http://localhost:8100
   spark-master:
-    build: ./spark
-    # TODO review
-    # name the image, so others can use it without rebuilding
-    image: dlmdsede02/spark:1.0
     container_name: spark-master
+    # use custom image built from ./spark/Dockerfile
+    # -> workers, spark-submit and airflow use the same image, so it's only built here
+    build: ./spark
+    image: dlmdsede02/spark:1.0
+    # fixed host name, it can be reached via spark://spark-master:7077
     hostname: spark-master
-    # port 7077, web ui 8080
+    # start as master
     command: [ "spark-class", "org.apache.spark.deploy.master.Master" ]
-    # TODO review
     ports:
       - target: 8080
         published: 8100
         host_ip: 127.0.0.1
         protocol: tcp
-    # TODO review
     healthcheck:
       test: [ "CMD-SHELL", "wget -O- http://127.0.0.1:8080/json/" ]
       interval: 10s
@@ -278,67 +276,62 @@ services:
       retries: 10
       start_period: 10s
 
-  # TODO review
-  # first worker
+  # [BASE-CONTAINER] first spark worker
+  # runs the executors of the spark jobs (the actual work)
   spark-worker-1:
-    image: dlmdsede02/spark:1.0
-    # the image is built by spark-master, never pulled
-    pull_policy: never
     container_name: spark-worker-1
+    # use the image built by spark-master
+    image: dlmdsede02/spark:1.0
+    pull_policy: never
     hostname: spark-worker-1
     depends_on:
       spark-master:
         condition: service_healthy
+    # start the worker and register it at the master
     command: [ "spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077" ]
     environment:
-      # TODO review
-      # what this worker offers to the jobs
       SPARK_WORKER_MEMORY: 2g
       SPARK_WORKER_CORES: 2
-      # TODO review
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
 
-  # TODO review
-  # second worker
+  # [BASE-CONTAINER] second spark worker
+  # runs the executors of the spark jobs (the actual work)
   spark-worker-2:
-    image: dlmdsede02/spark:1.0
-    # the image is built by spark-master, never pulled
-    pull_policy: never
     container_name: spark-worker-2
+    # use the image built by spark-master
+    image: dlmdsede02/spark:1.0
+    pull_policy: never
     hostname: spark-worker-2
     depends_on:
       spark-master:
         condition: service_healthy
+    # start the worker and register it at the master
     command: [ "spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077" ]
     environment:
-      # what this worker offers to the jobs
       SPARK_WORKER_MEMORY: 2g
       SPARK_WORKER_CORES: 2
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
 
-  # TODO review
-  # [TRIGGERED] one-shot spark job runner
+  # [TRIGGERED] submit one spark job
   # the driver runs here, the executors on the workers
   spark-submit:
-    # the image built by spark-master, never pulled
+    container_name: spark-submit
+    # use the image built by spark-master
     image: dlmdsede02/spark:1.0
     pull_policy: never
-    container_name: spark-submit
-    # TODO review
+    # not started by "docker compose up", only by "docker compose run"
     profiles: [ "jobs" ]
     depends_on:
       kafka-init:
         condition: service_completed_successfully
       rustfs-init:
         condition: service_completed_successfully
-      # TODO review
       spark-worker-1:
         condition: service_started
       spark-worker-2:
         condition: service_started
-    # TODO review
     env_file: ./spark/.env
     environment:
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
