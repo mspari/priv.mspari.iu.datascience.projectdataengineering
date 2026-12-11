@@ -88,6 +88,16 @@ Takes a quarter (`YYYY-QN`) as argument.
 docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/silver-to-gold.py 2024-Q4
 ```
 
+### ClickHouse: gold → ClickHouse
+
+Loads one gold version (`YYYY-QN`) into ClickHouse. Both tables are loaded and checked first, then they go live
+together. `rollback` switches back to the version that was live before. Runs inside the Airflow container.
+
+```bash
+docker compose exec airflow python /opt/airflow/clickhouse/load-gold.py all 2024-Q4
+docker compose exec airflow python /opt/airflow/clickhouse/load-gold.py rollback
+```
+
 ### DuckDB (query the data lake)
 
 Opens a SQL prompt with read-only access to all buckets in RustFS. Leave it with `.quit`.

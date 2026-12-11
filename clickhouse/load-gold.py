@@ -8,48 +8,69 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-TABLES = ["training", "features"]
+# the clickhouse database that serves the gold tables
 DATABASE = "machinelearning"
+
+# the gold tables, loaded and swapped together (both always hold the same version)
+GOLD_TABLES = [
+    "training",
+    "features"
+]
+
+# max. seconds one query may take (loading a whole gold version takes a while)
+QUERY_TIMEOUT_SECONDS = 1800
 
 
 ## ENV & CLI
 
 @dataclass(frozen=True)
 class EnvConfig:
-    clickhouse_host: str
+    clickhouse_address: str
     clickhouse_user: str
     clickhouse_password: str
 
 
+# invalid usage of the script (i.e. missing or invalid command line argument)
 class UsageError(ValueError):
     pass
 
 
-class ClickHouseException(Exception):
+# missing or invalid value in the .env file
+class ConfigError(Exception):
     pass
 
 
-class CheckFailedException(Exception):
+# clickhouse answered a query with an error
+class ClickHouseError(Exception):
     pass
 
 
-# validate contents from .env file
+# the loaded table has not the same row count as gold
+class RowCountError(Exception):
+    pass
+
+
+# there is no complete older version to roll back to
+class RollbackError(Exception):
+    pass
+
+
 # validate contents from .env file
 def validate_env() -> EnvConfig:
-    clickhouse_host = os.environ.get("CLICKHOUSE_HOST")
-    if not clickhouse_host:
-        raise ValueError("CLICKHOUSE_HOST not set in .env file")
+    clickhouse_address = os.environ.get("CLICKHOUSE_ADDRESS")
+    if not clickhouse_address:
+        raise ConfigError("CLICKHOUSE_ADDRESS not set in .env file")
 
     clickhouse_user = os.environ.get("CLICKHOUSE_ADMIN_USER")
     if not clickhouse_user:
-        raise ValueError("CLICKHOUSE_ADMIN_USER not set in .env file")
+        raise ConfigError("CLICKHOUSE_ADMIN_USER not set in .env file")
 
     clickhouse_password = os.environ.get("CLICKHOUSE_ADMIN_PASSWORD")
     if not clickhouse_password:
-        raise ValueError("CLICKHOUSE_ADMIN_PASSWORD not set in .env file")
+        raise ConfigError("CLICKHOUSE_ADMIN_PASSWORD not set in .env file")
 
     return EnvConfig(
-        clickhouse_host=clickhouse_host,
+        clickhouse_address=clickhouse_address,
         clickhouse_user=clickhouse_user,
         clickhouse_password=clickhouse_password
     )
@@ -79,80 +100,84 @@ def read_command_from_cli() -> tuple[str, str]:
 ## CLICKHOUSE
 
 # run one sql statement over http and return the answer as text
-def query(env: EnvConfig,
-          sql: str) -> str:
+def query(env_config: EnvConfig,
+          sql_statement: str) -> str:
     # the password goes into a header, never into the url
-    login = base64.b64encode(f"{env.clickhouse_user}:{env.clickhouse_password}".encode()).decode()
+    login = base64.b64encode(f"{env_config.clickhouse_user}:{env_config.clickhouse_password}".encode()).decode()
     request = urllib.request.Request(
-        f"http://{env.clickhouse_host}:8123/?wait_end_of_query=1",
-        data=sql.encode(),
+        f"http://{env_config.clickhouse_address}/?wait_end_of_query=1",
+        data=sql_statement.encode(),
         method="POST",
         headers={"Authorization": f"Basic {login}"})
     try:
-        with urllib.request.urlopen(request, timeout=1800) as response:
+        with urllib.request.urlopen(request, timeout=QUERY_TIMEOUT_SECONDS) as response:
             return response.read().decode().strip()
     except urllib.error.HTTPError as e:
-        raise ClickHouseException(e.read().decode().strip())
+        raise ClickHouseError(e.read().decode().strip()) from e
 
 
-# the gold files of one table version, read through the named collection gold_s3 (no key in the query)
-def gold(table: str,
-         version: str) -> str:
-    return f"s3(gold_s3, filename='{table}/year_quarter={version}/*.parquet')"
+# the gold files of one table version, read through the named collection rustfs_gold (no key in the query)
+def get_gold_source(table: str,
+                    version: str) -> str:
+    return f"s3(rustfs_gold, filename='{table}/year_quarter={version}/*.parquet')"
 
 
-# the version a table holds ("" when it is empty)
-def version_of(env: EnvConfig,
-               table: str) -> str:
+# the version a table holds
+# -> only one version is allowed to be live at a time, therefore any is fine
+def get_loaded_version(env: EnvConfig,
+                       table: str) -> str:
     return query(env, f"SELECT any(gold_version) FROM {DATABASE}.{table}")
 
 
 ## LOAD
 
-# load one gold version into machinelearning.<table>_next (next to the live table), then compare the row counts
-def load_next(env: EnvConfig,
+# load version into _next and compare the row counts
+def load_next(env_config: EnvConfig,
               table: str,
               version: str) -> None:
-    # read gold first: a missing version fails here, before anything is changed
-    gold_rows = int(query(env, f"SELECT count() FROM {gold(table, version)}"))
+    # read number of rows in gold
+    gold_rows = int(query(env_config, f"SELECT count() FROM {get_gold_source(table, version)}"))
 
-    # <table>_next has the same columns as the live table (created on the first load)
-    query(env, f"CREATE TABLE IF NOT EXISTS {DATABASE}.{table}_next AS {DATABASE}.{table}")
-    query(env, f"TRUNCATE TABLE {DATABASE}.{table}_next")
-    # clickhouse reads the parquet columns by name with the types of the table, year_quarter is left out
-    query(env, f"INSERT INTO {DATABASE}.{table}_next SELECT * FROM {gold(table, version)}")
+    # ensure the _next table exists
+    query(env_config, f"CREATE TABLE IF NOT EXISTS {DATABASE}.{table}_next AS {DATABASE}.{table}")
+    # ensure the _next table is empty
+    query(env_config, f"TRUNCATE TABLE {DATABASE}.{table}_next")
 
-    loaded_rows = int(query(env, f"SELECT count() FROM {DATABASE}.{table}_next"))
+    # load the gold into _next
+    query(env_config, f"INSERT INTO {DATABASE}.{table}_next SELECT * FROM {get_gold_source(table, version)}")
+
+    # check the row counts match
+    loaded_rows = int(query(env_config, f"SELECT count() FROM {DATABASE}.{table}_next"))
     if loaded_rows != gold_rows:
-        raise CheckFailedException(f"{DATABASE}.{table}_next has {loaded_rows} rows, gold has {gold_rows}")
+        raise RowCountError(f"{DATABASE}.{table}_next has {loaded_rows} rows, gold has {gold_rows}")
 
     print(f"load_gold: {version}: {loaded_rows} rows loaded into {DATABASE}.{table}_next (gold has {gold_rows})")
 
 
 ## SWAP
 
-# swap the live table and <table>_next: the new version goes live, the old one stays in <table>_next
+# swap the live table and <table>_next
 def swap(env: EnvConfig,
          table: str) -> None:
     query(env, f"EXCHANGE TABLES {DATABASE}.{table} AND {DATABASE}.{table}_next")
     rows = query(env, f"SELECT count() FROM {DATABASE}.{table}")
-    print(f"load_gold: {DATABASE}.{table} now serves {version_of(env, table)} ({rows} rows)")
+    print(f"load_gold: {DATABASE}.{table} now serves {get_loaded_version(env, table)} ({rows} rows)")
 
 
-# rule: roll back only to one complete older version (both <table>_next filled, with the same version)
+# rule: roll back only to one complete older version
 def check_rollback_possible(env: EnvConfig) -> None:
     versions = []
-    for table in TABLES:
+    for table in GOLD_TABLES:
         exists = query(env, f"EXISTS TABLE {DATABASE}.{table}_next")
         if exists != "1":
-            raise CheckFailedException(f"nothing to roll back to: {DATABASE}.{table}_next does not exist")
-        version = version_of(env, f"{table}_next")
+            raise RollbackError(f"{DATABASE}.{table}_next does not exist")
+        version = get_loaded_version(env, f"{table}_next")
         if not version:
-            raise CheckFailedException(f"nothing to roll back to: {DATABASE}.{table}_next is empty")
+            raise RollbackError(f"{DATABASE}.{table}_next is empty")
         versions.append(version)
 
     if versions[0] != versions[1]:
-        raise CheckFailedException(f"the older tables hold different versions {versions}, no rollback")
+        raise RollbackError(f"the older tables hold different versions {versions}")
 
 
 def main() -> int:
@@ -161,14 +186,13 @@ def main() -> int:
         command, version = read_command_from_cli()
 
         if command == "all":
-            # load and check both tables first, swap only when both passed
-            for table in TABLES:
+            for table in GOLD_TABLES:
                 load_next(env, table, version)
-            for table in TABLES:
+            for table in GOLD_TABLES:
                 swap(env, table)
-        else:
+        elif command == "rollback":
             check_rollback_possible(env)
-            for table in TABLES:
+            for table in GOLD_TABLES:
                 swap(env, table)
 
         return os.EX_OK
@@ -177,15 +201,19 @@ def main() -> int:
         print(f"usage error: {e}")
         return os.EX_USAGE
 
-    except CheckFailedException as e:
-        print(f"check failed: {e}")
-        return os.EX_DATAERR
-
-    except ValueError as e:
+    except ConfigError as e:
         print(f"invalid .env file: {e}")
         return os.EX_CONFIG
 
-    except ClickHouseException as e:
+    except RowCountError as e:
+        print(f"row count check failed: {e}")
+        return os.EX_DATAERR
+
+    except RollbackError as e:
+        print(f"no rollback possible: {e}")
+        return os.EX_DATAERR
+
+    except ClickHouseError as e:
         print(f"error from clickhouse: {e}")
         return os.EX_SOFTWARE
 

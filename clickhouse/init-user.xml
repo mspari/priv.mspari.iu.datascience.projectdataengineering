@@ -1,5 +1,6 @@
-<!-- user may use the named collection gold_s3 -->
-<!-- ml_reader may only read the tables in machinelearning (the ml app), password from the environment -->
+<!-- user may use the named collection rustfs_gold -->
+<!-- admin: must match CLICKHOUSE_ADMIN_USER in .env -->
+<!-- ml_reader: read-only in machinelearning (the ml app), password set via environment -->
 <clickhouse>
     <users>
         <admin>

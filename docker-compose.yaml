@@ -355,46 +355,47 @@ services:
         read_only: true
     entrypoint: [ "spark-submit", "--master", "spark://spark-master:7077" ]
 
-  # TODO review
-  # serving layer
-  # database, which is accessed via the ml app
+  # [BASE-CONTAINER] serving layer
+  # database that can be accessed by the ml-app (read-only)
   # => http://localhost:8110/play
   clickhouse:
+    container_name: clickhouse
     # https://clickhouse.com/docs/clickstack/deployment/docker-compose
     image: clickhouse/clickhouse-server:26.8
-    container_name: clickhouse
     # start again after a restart of docker (unless stopped by hand)
     restart: unless-stopped
+    env_file: ./clickhouse/.env
     environment:
-      # TODO review
+      # admin user (used by load-gold.py)
       CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
-      # TODO review
+      # allow admin user to create users and roles
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
-      # TODO review
+      # password of ml_reader (read-only user for the ml app), read by ./clickhouse/init-user.xml
       CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:?set in .env}
-      # TODO review
+      # rustfs key to read gold, read by ./clickhouse/init-namedcollections.xml
       RUSTFS_CLICKHOUSE_ACCESS_KEY: ${RUSTFS_CLICKHOUSE_ACCESS_KEY:?set in .env}
       RUSTFS_CLICKHOUSE_SECRET_KEY: ${RUSTFS_CLICKHOUSE_SECRET_KEY:?set in .env}
     volumes:
+      # store the data in a volume, so it survives "docker compose down"
       - type: volume
         source: clickhouse-data
         target: /var/lib/clickhouse
+      # create database and tables
       - type: bind
-        # TODO review
         source: ./clickhouse/init-schema.sql
         target: /docker-entrypoint-initdb.d/init-schema.sql
         read_only: true
+      # access key for rustfs (to read the gold stage)
       - type: bind
-        # TODO review
         source: ./clickhouse/init-namedcollections.xml
         target: /etc/clickhouse-server/config.d/named_collections.xml
         read_only: true
+      # create the admin user and the read-only user ml_reader
       - type: bind
         source: ./clickhouse/init-user.xml
         target: /etc/clickhouse-server/users.d/user.xml
         read_only: true
-    # TODO review
     ports:
       - target: 8123
         published: 8110
@@ -435,12 +436,13 @@ services:
     # TODO review
     # create the database, the pool "spark" (one spark job at a time), then start airflow
     command: [ "bash", "-c", "airflow db migrate && airflow pools set spark 1 'one spark job at a time' && airflow standalone" ]
-    env_file: ./spark/.env
+    env_file:
+      - ./spark/.env
+      - ./clickhouse/.env
     environment:
       # TODO review
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
-      CLICKHOUSE_HOST: clickhouse
       # TODO review
       CLICKHOUSE_ADMIN_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
       CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
