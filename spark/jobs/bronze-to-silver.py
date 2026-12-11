@@ -3,9 +3,9 @@
 import os
 import sys
 from dataclasses import dataclass
+from typing import NamedTuple
 
-from pyspark.sql import Column, DataFrame, SparkSession, Window
-from pyspark.sql import functions
+from pyspark.sql import Column, DataFrame, SparkSession, Window, functions
 from pyspark.sql.types import StringType, StructField, StructType
 
 # datasets in bronze that can be converted to silver
@@ -23,7 +23,7 @@ METADATA_FIELDS = [
 ]
 
 
-## ENV & CLI
+## (1) ENV & CLI
 
 @dataclass(frozen=True)
 class EnvConfig:
@@ -33,11 +33,18 @@ class EnvConfig:
     max_quarantine_share: float
 
 
+# invalid usage of the script (i.e. missing or invalid command line argument)
 class UsageError(ValueError):
     pass
 
 
-class QualityGateException(Exception):
+# missing or invalid value in the .env file
+class ConfigError(Exception):
+    pass
+
+
+# too many rejected rows in a batch (-> silver is not written)
+class QualityError(Exception):
     pass
 
 
@@ -45,27 +52,27 @@ class QualityGateException(Exception):
 def validate_env() -> EnvConfig:
     bronze_base_dir = os.environ.get("BRONZE_BASE_DIR")
     if not bronze_base_dir:
-        raise ValueError("BRONZE_BASE_DIR not set in .env file")
+        raise ConfigError("BRONZE_BASE_DIR not set in .env file")
 
     silver_base_dir = os.environ.get("SILVER_BASE_DIR")
     if not silver_base_dir:
-        raise ValueError("SILVER_BASE_DIR not set in .env file")
+        raise ConfigError("SILVER_BASE_DIR not set in .env file")
 
     quarantine_base_dir = os.environ.get("QUARANTINE_BASE_DIR")
     if not quarantine_base_dir:
-        raise ValueError("QUARANTINE_BASE_DIR not set in .env file")
+        raise ConfigError("QUARANTINE_BASE_DIR not set in .env file")
 
     max_quarantine_share_raw = os.environ.get("MAX_QUARANTINE_SHARE")
     if not max_quarantine_share_raw:
-        raise ValueError("MAX_QUARANTINE_SHARE not set in .env file")
+        raise ConfigError("MAX_QUARANTINE_SHARE not set in .env file")
 
     try:
         max_quarantine_share = float(max_quarantine_share_raw)
     except ValueError as e:
-        raise ValueError("MAX_QUARANTINE_SHARE must be a number") from e
+        raise ConfigError("MAX_QUARANTINE_SHARE must be a number") from e
 
     if not 0 <= max_quarantine_share <= 1:
-        raise ValueError("MAX_QUARANTINE_SHARE must be between 0 and 1")
+        raise ConfigError("MAX_QUARANTINE_SHARE must be between 0 and 1")
 
     return EnvConfig(
         bronze_base_dir=bronze_base_dir,
@@ -89,7 +96,7 @@ def read_dataset_from_cli() -> str:
     return dataset
 
 
-## READ BRONZE
+## (2) READ BRONZE
 
 # read bronze parquet into a dataframe (batch)
 def read_bronze(spark: SparkSession,
@@ -98,16 +105,77 @@ def read_bronze(spark: SparkSession,
     return df_bronze
 
 
-# typed metadata columns from the parsed struct
-def metadata_columns(alias: str) -> list[Column]:
-    return [
-        functions.col(f"{alias}.ingest_ts").try_cast("timestamp").alias("ingest_ts"),
-        functions.col(f"{alias}.source_file").alias("source_file"),
-        clean_text(f"{alias}.batch_id").alias("batch_id")
-    ]
+## (3) USED FOR ALL DATASETS
+
+# typed metadata columns of a message (added by every ingest script)
+@dataclass(frozen=True)
+class MetadataColumns:
+    ingest_ts: Column
+    source_file: Column
+    batch_id: Column
 
 
-## (1) AIRPORTS
+# NamedTuple (not dataclass), so it can be unpacked with * in select
+class KafkaColumns(NamedTuple):
+    key: Column
+    value: Column
+    partition: Column
+    offset: Column
+
+
+# clean text
+# -> perform trim
+# -> empty and \N become null
+def clean_text(column: str) -> Column:
+    text = functions.trim(functions.col(column))
+    return (
+        functions.when(text.isNull() | (text == "") | (text == "\\N"), None)
+        .otherwise(text)
+    )
+
+
+# prepare the metadata columns (ingest_ts, source_file, batch_id) for silver
+def metadata_columns(alias: str) -> MetadataColumns:
+    return MetadataColumns(
+        ingest_ts=functions.col(f"{alias}.ingest_ts").try_cast("timestamp").alias("ingest_ts"),
+        source_file=functions.col(f"{alias}.source_file").alias("source_file"),
+        batch_id=clean_text(f"{alias}.batch_id").alias("batch_id")
+    )
+
+
+# kafka columns from bronze (key and offset for keep_newest, value for quarantine)
+def kafka_columns() -> KafkaColumns:
+    return KafkaColumns(
+        key=functions.col("key"),
+        value=functions.col("value"),
+        partition=functions.col("partition"),
+        offset=functions.col("offset")
+    )
+
+
+# parse the json text in value into a struct (every field + metadata as string), keep the kafka columns
+def parse_json(df_bronze: DataFrame,
+               fields: list[str],
+               alias: str) -> DataFrame:
+    schema = StructType([StructField(name, StringType()) for name in fields + METADATA_FIELDS])
+    df_parsed = df_bronze.select(
+        functions.from_json("value", schema).alias(alias),
+        *kafka_columns()
+    )
+    return df_parsed
+
+
+# rule (all datasets): message needs an ingest_ts
+def is_ingest_ts_present() -> Column:
+    return functions.col("ingest_ts").isNotNull()
+
+
+# rule (all datasets): message needs a batch_id
+def is_batch_id_present() -> Column:
+    return functions.col("batch_id").isNotNull()
+
+
+## (4) AIRPORTS
 
 # fields that have been ingested into bronze (from ingest-airports)
 BRONZE_AIRPORT_FIELDS = [
@@ -123,83 +191,88 @@ BRONZE_AIRPORT_FIELDS = [
 ]
 
 
-# trimmed text; empty and \N ("no value" in airports.dat) become null
-def clean_text(column: str) -> Column:
-    text = functions.trim(functions.col(column))
-    return (
-        functions.when(text.isNull() | (text == "") | (text == "\\N"), None)
-        .otherwise(text)
-    )
-
-
 # parse the json text, keep snake_case, set the types and turn \N into null
 def convert_airports_to_silver(df_bronze: DataFrame) -> DataFrame:
-    # read every field (+ metadata) as string
-    schema = StructType([StructField(name, StringType()) for name in BRONZE_AIRPORT_FIELDS + METADATA_FIELDS])
-    df_parsed = df_bronze.select(
-        functions.from_json("value", schema).alias("airport"),
-        functions.col("key").alias("key"),
-        functions.col("value").alias("value"),
-        functions.col("partition").alias("partition"),
-        functions.col("offset").alias("offset")
-    )
+    df_parsed = parse_json(df_bronze,
+                           BRONZE_AIRPORT_FIELDS,
+                           "airport")
 
+    metadata = metadata_columns("airport")
     df_silver = df_parsed.select(
-        functions.col("airport.airport_id").try_cast("int").alias("airport_id"),
+        clean_text("airport.airport_id").try_cast("int").alias("airport_id"),
         clean_text("airport.name").alias("name"),
         clean_text("airport.city").alias("city"),
         clean_text("airport.country").alias("country"),
         clean_text("airport.iata").alias("iata"),
         clean_text("airport.icao").alias("icao"),
-        functions.col("airport.latitude").try_cast("double").alias("latitude"),
-        functions.col("airport.longitude").try_cast("double").alias("longitude"),
+        clean_text("airport.latitude").try_cast("double").alias("latitude"),
+        clean_text("airport.longitude").try_cast("double").alias("longitude"),
         clean_text("airport.tz_database_timezone").alias("tz_database_timezone"),
-        *metadata_columns("airport"),
-        functions.col("key").alias("key"),
-        functions.col("value").alias("value"),
-        functions.col("partition").alias("partition"),
-        functions.col("offset").alias("offset")
+        metadata.ingest_ts,
+        metadata.source_file,
+        metadata.batch_id,
+        *kafka_columns()
     )
     return df_silver
 
 
-# rule 1: the airport has an iata code
-def is_iata_valid() -> Column:
+# rule: the airport has an id
+def is_airport_id_present() -> Column:
+    return functions.col("airport_id").isNotNull()
+
+
+# rule: the airport has an iata code
+def is_iata_present() -> Column:
     return functions.col("iata").isNotNull()
 
 
-# rule 2: the airport has a time zone
-def is_tz_valid() -> Column:
+# rule: the iata code has three upper case letters, i.e. SZG
+def is_iata_valid() -> Column:
+    return functions.col("iata").rlike("^[A-Z]{3}$")
+
+
+# rule: the airport has a time zone
+def is_tz_present() -> Column:
     return functions.col("tz_database_timezone").isNotNull()
 
 
-# rule 3: the airport has coordinates
-def is_coordinates_valid() -> Column:
+# rule: the airport has coordinates
+def is_coordinates_present() -> Column:
     return functions.col("latitude").isNotNull() & functions.col("longitude").isNotNull()
 
 
+# rule: the coordinates are on earth
+def is_coordinates_valid() -> Column:
+    return (
+            functions.col("latitude").between(-90, 90)
+            & functions.col("longitude").between(-180, 180)
+    )
+
+
 # add reject_reason: the first failing rule wins, null = good row
-def validate_airports_df(df_silver: DataFrame) -> DataFrame:
+def validate_airports(df_silver: DataFrame) -> DataFrame:
     reject_reason = (
-        functions.when(~is_ingest_ts_valid(), "ingest_ts_missing")
-        .when(~is_iata_valid(), "iata_missing")
-        .when(~is_tz_valid(), "tz_missing")
-        .when(~is_coordinates_valid(), "coordinates_missing")
-        .when(~is_batch_id_valid(), "batch_id_missing")
+        functions.when(~is_ingest_ts_present(), "ingest_ts_missing")
+        .when(~is_batch_id_present(), "batch_id_missing")
+        .when(~is_airport_id_present(), "airport_id_missing")
+        .when(~is_iata_present(), "iata_missing")
+        .when(~is_iata_valid(), "iata_invalid")
+        .when(~is_tz_present(), "tz_missing")
+        .when(~is_coordinates_present(), "coordinates_missing")
+        .when(~is_coordinates_valid(), "coordinates_out_of_range")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
 
 
-# write the good rows as parquet into silver, one row per iata (the lowest airport_id wins)
+# write the good rows as parquet into silver, one row per iata
+# if there are multiple rows with the same iata, keep the one with the lowest airport_id
 def store_airports_silver(df_checked: DataFrame,
                           silver_path: str) -> None:
     window = Window.partitionBy("iata").orderBy(functions.col("airport_id").asc())
     df_prepared = (
         df_checked
         .filter(functions.col("reject_reason").isNull())
-        .drop("reject_reason")
-        .drop("key")
-        .drop("value")
+        .drop("reject_reason", "key", "value")
         .withColumn("version", functions.row_number().over(window))
         .filter(functions.col("version") == 1)
         .drop("version")
@@ -212,18 +285,18 @@ def store_airports_silver(df_checked: DataFrame,
      .save())
 
 
-## (2) AIRCRAFTS
+## (5) AIRCRAFTS
 
-# fields that have been ingested into bronze (from ingest-aircrafts, master and acftref in one topic)
+# fields that have been ingested into bronze
 BRONZE_AIRCRAFT_FIELDS = [
     "record_type",
-    # master
+    # master-file
     "N-NUMBER",
     "MFR MDL CODE",
     "YEAR MFR",
     "TYPE ENGINE",
     "CERT ISSUE DATE",
-    # acftref
+    # acftref-file
     "CODE",
     "MFR",
     "MODEL",
@@ -232,7 +305,11 @@ BRONZE_AIRCRAFT_FIELDS = [
 ]
 
 
-# faa n-number / bts tail number: trim, upper case, N in front if missing; empty becomes null
+# normalise aircraft registration (n-number / tail number)
+# -> to upper case
+# -> trim
+# -> N in front if missing
+# -> empty becomes null
 def normalise_registration(column: str) -> Column:
     registration = functions.upper(functions.trim(functions.col(column)))
     return (
@@ -244,45 +321,39 @@ def normalise_registration(column: str) -> Column:
 
 # parse the json text, trim the faa values, rename to snake_case and set the types
 def convert_aircrafts_to_silver(df_bronze: DataFrame) -> DataFrame:
-    # read every field (+ metadata) as string
-    schema = StructType([StructField(name, StringType()) for name in BRONZE_AIRCRAFT_FIELDS + METADATA_FIELDS])
-    df_parsed = df_bronze.select(
-        functions.from_json("value", schema).alias("aircraft"),
-        functions.col("key").alias("key"),
-        functions.col("value").alias("value"),
-        functions.col("partition").alias("partition"),
-        functions.col("offset").alias("offset")
-    )
+    df_parsed = parse_json(df_bronze,
+                           BRONZE_AIRCRAFT_FIELDS,
+                           "aircraft")
 
+    metadata = metadata_columns("aircraft")
     df_silver = df_parsed.select(
         functions.lower(clean_text("aircraft.record_type")).alias("record_type"),
         # master fields
         normalise_registration("aircraft.`N-NUMBER`").alias("n_number"),
         clean_text("aircraft.`MFR MDL CODE`").alias("mfr_mdl_code"),
-        functions.trim("aircraft.`YEAR MFR`").try_cast("int").alias("year_mfr"),
+        clean_text("aircraft.`YEAR MFR`").try_cast("int").alias("year_mfr"),
         clean_text("aircraft.`TYPE ENGINE`").alias("type_engine"),
-        functions.try_to_date(functions.trim("aircraft.`CERT ISSUE DATE`"), "yyyyMMdd").alias("cert_issue_date"),
+        functions.try_to_date(clean_text("aircraft.`CERT ISSUE DATE`"), "yyyyMMdd").alias("cert_issue_date"),
         # acftref fields
         clean_text("aircraft.CODE").alias("code"),
         clean_text("aircraft.MFR").alias("manufacturer"),
         clean_text("aircraft.MODEL").alias("model"),
-        functions.trim("aircraft.`NO-ENG`").try_cast("int").alias("no_eng"),
-        functions.trim("aircraft.`NO-SEATS`").try_cast("int").alias("no_seats"),
-        *metadata_columns("aircraft"),
-        functions.col("key").alias("key"),
-        functions.col("value").alias("value"),
-        functions.col("partition").alias("partition"),
-        functions.col("offset").alias("offset")
+        clean_text("aircraft.`NO-ENG`").try_cast("int").alias("no_eng"),
+        clean_text("aircraft.`NO-SEATS`").try_cast("int").alias("no_seats"),
+        metadata.ingest_ts,
+        metadata.source_file,
+        metadata.batch_id,
+        *kafka_columns()
     )
     return df_silver
 
 
-# rule 1: the record is master or acftref
+# rule: the record is master or acftref
 def is_record_type_valid() -> Column:
     return functions.coalesce(functions.col("record_type").isin("master", "acftref"), functions.lit(False))
 
 
-# rule 2: a master record has an n-number like N12345 (after normalising)
+# rule: a master record has an n-number like N12345 (after normalising)
 def is_n_number_valid() -> Column:
     return (
             (functions.col("record_type") != "master")
@@ -290,8 +361,8 @@ def is_n_number_valid() -> Column:
     )
 
 
-# rule 3: an acftref record has a code (the join key to master)
-def is_acftref_code_valid() -> Column:
+# rule: an acftref record needs to have a code (-> join key to master)
+def is_acftref_code_present() -> Column:
     return (
             (functions.col("record_type") != "acftref")
             | functions.col("code").isNotNull()
@@ -299,13 +370,13 @@ def is_acftref_code_valid() -> Column:
 
 
 # add reject_reason: the first failing rule wins, null = good row
-def validate_aircrafts_df(df_silver: DataFrame) -> DataFrame:
+def validate_aircrafts(df_silver: DataFrame) -> DataFrame:
     reject_reason = (
-        functions.when(~is_ingest_ts_valid(), "ingest_ts_missing")
+        functions.when(~is_ingest_ts_present(), "ingest_ts_missing")
+        .when(~is_batch_id_present(), "batch_id_missing")
         .when(~is_record_type_valid(), "record_type_unknown")
         .when(~is_n_number_valid(), "n_number_invalid")
-        .when(~is_acftref_code_valid(), "acftref_code_missing")
-        .when(~is_batch_id_valid(), "batch_id_missing")
+        .when(~is_acftref_code_present(), "acftref_code_missing")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
 
@@ -329,8 +400,7 @@ def store_aircrafts_silver(df_checked: DataFrame,
         "offset"
     )
     df_models = df_good.filter(functions.col("record_type") == "acftref").select(
-        functions.col("code")
-        .alias("mfr_mdl_code"),
+        functions.col("code").alias("mfr_mdl_code"),
         "manufacturer",
         "model",
         "no_eng",
@@ -361,9 +431,9 @@ def store_aircrafts_silver(df_checked: DataFrame,
      .save())
 
 
-## (3) FLIGHTS
+## (6) FLIGHTS
 
-# fields that have been ingested into bronze (from ingest-flights)
+# fields that have been ingested into bronze
 BRONZE_FLIGHT_FIELDS = [
     "FlightDate",
     "CRSDepTime",
@@ -382,16 +452,9 @@ BRONZE_FLIGHT_FIELDS = [
 
 # parse the json text, rename to snake_case and set the types
 def convert_flights_to_silver(df_bronze: DataFrame) -> DataFrame:
-    # read every field (+ metadata) as string
-    schema = StructType([StructField(name, StringType()) for name in BRONZE_FLIGHT_FIELDS + METADATA_FIELDS])
-    df_parsed = df_bronze.select(
-        functions.from_json("value", schema).alias("flight"),
-        functions.col("key").alias("key"),
-        functions.col("value").alias("value"),
-        functions.col("partition").alias("partition"),
-        functions.col("offset").alias("offset")
-    )
+    df_parsed = parse_json(df_bronze, BRONZE_FLIGHT_FIELDS, "flight")
 
+    metadata = metadata_columns("flight")
     df_silver = df_parsed.select(
         clean_text("flight.FlightDate").try_cast("date").alias("flight_date"),
         clean_text("flight.CRSDepTime").alias("crs_dep_time"),
@@ -405,11 +468,10 @@ def convert_flights_to_silver(df_bronze: DataFrame) -> DataFrame:
         clean_text("flight.ArrDelayMinutes").try_cast("double").alias("arr_delay_minutes"),
         clean_text("flight.Cancelled").try_cast("double").alias("cancelled"),
         clean_text("flight.Diverted").try_cast("double").alias("diverted"),
-        *metadata_columns("flight"),
-        functions.col("key").alias("key"),
-        functions.col("value").alias("value"),
-        functions.col("partition").alias("partition"),
-        functions.col("offset").alias("offset")
+        metadata.ingest_ts,
+        metadata.source_file,
+        metadata.batch_id,
+        *kafka_columns()
     )
     return df_silver
 
@@ -434,12 +496,12 @@ def add_time_zones(df_silver: DataFrame,
     return df_with_tz
 
 
-# rule 1: the flight date could be read
-def is_flight_date_valid() -> Column:
+# rule: the flight date could be read
+def is_flight_date_present() -> Column:
     return functions.col("flight_date").isNotNull()
 
 
-# rule 2: the departure time is hhmm, i.e. 0000 to 2359
+# rule: the departure time is hhmm, i.e. 0000 to 2359
 def is_crs_dep_time_valid() -> Column:
     crs_dep_time = functions.col("crs_dep_time")
     hour = functions.substring(crs_dep_time, 1, 2).try_cast("int")
@@ -453,7 +515,7 @@ def is_crs_dep_time_valid() -> Column:
     )
 
 
-# rule 3: the distance is set and positive
+# rule: the distance is set and positive
 def is_distance_valid() -> Column:
     distance = functions.col("distance")
     return (
@@ -462,7 +524,7 @@ def is_distance_valid() -> Column:
     )
 
 
-# rule 4: a flag is 0.0 or 1.0
+# rule: a flag is 0.0 or 1.0
 def is_flag_valid(flag: str) -> Column:
     return (
             functions.col(flag).isNotNull()
@@ -470,25 +532,25 @@ def is_flag_valid(flag: str) -> Column:
     )
 
 
-# rule 5: the airline is set
-def is_airline_valid() -> Column:
+# rule: the airline is set
+def is_airline_present() -> Column:
     return functions.col("operating_airline").isNotNull()
 
 
-# rule 6: the flight number could be read
-def is_flight_number_valid() -> Column:
+# rule: the flight number could be read
+def is_flight_number_present() -> Column:
     return functions.col("flight_number").isNotNull()
 
 
-# rule 7: origin and destination are set
-def is_airport_code_valid() -> Column:
+# rule: origin and destination are set
+def is_airport_code_present() -> Column:
     return (
             functions.col("origin").isNotNull()
             & functions.col("destination").isNotNull()
     )
 
 
-# rule 8: a delay is never negative (an empty delay is checked by rule 9)
+# rule: a delay is never negative
 def is_delay_valid() -> Column:
     dep_delay = functions.col("dep_delay_minutes")
     arr_delay = functions.col("arr_delay_minutes")
@@ -498,7 +560,7 @@ def is_delay_valid() -> Column:
     )
 
 
-# rule 9: a flight that operated (not cancelled, not diverted) has both delays
+# rule: a flight that operated (not cancelled, not diverted) has both delays
 def is_delay_present_when_operated() -> Column:
     operated = (functions.col("cancelled") == 0.0) & (functions.col("diverted") == 0.0)
     return (
@@ -507,32 +569,32 @@ def is_delay_present_when_operated() -> Column:
     )
 
 
-# rule 10: the origin is in silver/airports (its time zone is needed for utc)
+# rule: the origin is in silver/airports (-> its time zone is needed for utc)
 def is_origin_known() -> Column:
     return functions.col("origin_tz").isNotNull()
 
 
-# rule 11: the destination is in silver/airports
+# rule: the destination is in silver/airports
 def is_destination_known() -> Column:
     return functions.col("destination_tz").isNotNull()
 
 
 # add reject_reason: the first failing rule wins, null = good row
-def validate_flights_df(df_silver: DataFrame) -> DataFrame:
+def validate_flights(df_silver: DataFrame) -> DataFrame:
     reject_reason = (
-        functions.when(~is_ingest_ts_valid(), "ingest_ts_missing")
-        .when(~is_flight_date_valid(), "flight_date_missing")
+        functions.when(~is_ingest_ts_present(), "ingest_ts_missing")
+        .when(~is_batch_id_present(), "batch_id_missing")
+        .when(~is_flight_date_present(), "flight_date_missing")
         .when(~is_crs_dep_time_valid(), "crs_dep_time_invalid")
         .when(~is_distance_valid(), "distance_not_positive")
         .when(~(is_flag_valid("cancelled") & is_flag_valid("diverted")), "flag_not_binary")
-        .when(~is_airline_valid(), "airline_missing")
-        .when(~is_flight_number_valid(), "flight_number_missing")
-        .when(~is_airport_code_valid(), "airport_code_missing")
+        .when(~is_airline_present(), "airline_missing")
+        .when(~is_flight_number_present(), "flight_number_missing")
+        .when(~is_airport_code_present(), "airport_code_missing")
         .when(~is_delay_valid(), "delay_negative")
         .when(~is_delay_present_when_operated(), "delay_missing_operated")
         .when(~is_origin_known(), "unknown_origin_airport")
         .when(~is_destination_known(), "unknown_dest_airport")
-        .when(~is_batch_id_valid(), "batch_id_missing")
     )
     return df_silver.withColumn("reject_reason", reject_reason)
 
@@ -543,7 +605,7 @@ def crs_dep_local() -> Column:
     hour = functions.substring(crs_dep_time, 1, 2)
     minute = functions.substring(crs_dep_time, 3, 2)
 
-    # e.g. 2024-07-01 + 0905 -> "2024-07-01 09:05:00"
+    # combine flight_date + hh:mm:00 into a timestamp (local time at the origin)
     date_and_time = functions.concat(
         functions.col("flight_date").cast("string"), functions.lit(" "),
         hour, functions.lit(":"),
@@ -563,9 +625,7 @@ def store_flights_silver(df_checked: DataFrame,
         .withColumn("diverted", functions.col("diverted") == 1.0)
         .withColumn("crs_dep_local", crs_dep_local())
         .withColumn("crs_dep_utc", functions.to_utc_timestamp("crs_dep_local", functions.col("origin_tz")))
-        .drop("reject_reason")
-        .drop("key")
-        .drop("value")
+        .drop("reject_reason", "key", "value")
         .repartition("batch_id")
     )
 
@@ -577,7 +637,7 @@ def store_flights_silver(df_checked: DataFrame,
      .save())
 
 
-## QUARANTINE
+## (7) QUARANTINE
 
 # write the rejected rows into quarantine, one folder per batch_id
 def store_quarantine(df_checked: DataFrame,
@@ -604,30 +664,39 @@ def store_quarantine(df_checked: DataFrame,
      .save())
 
 
-## QUALITY GATE
+## (8) QUALITY GATE
 
-# rule: no batch has more than max_share rejected rows, otherwise silver is not written
-def check_quarantine_share(df_checked: DataFrame,
-                           max_share: float) -> dict:
-    # share of rejected rows per batch_id, i.e. {"2024-07": 0.012}
-    rows = (df_checked
-            .groupBy("batch_id")
-            .agg(functions.avg(functions.col("reject_reason").isNotNull().cast("double")).alias("share"))
-            .collect())
-    shares = {row["batch_id"]: row["share"] for row in rows}
+# share of rejected rows in one batch
+@dataclass(frozen=True)
+class BatchRejectionShare:
+    batch_id: str
+    share: float
+
+
+# stop if a batch has more than max_share rejected rows (silver is not written)
+def check_rejcection_share(df_checked: DataFrame,
+                           max_share: float) -> list[BatchRejectionShare]:
+    # share of rejected rows per batch_id
+    rows = (
+        df_checked
+        .groupBy("batch_id")
+        .agg(functions.avg(functions.col("reject_reason").isNotNull().cast("double")).alias("share"))
+        .collect()
+    )
+    shares = [BatchRejectionShare(batch_id=row["batch_id"], share=row["share"]) for row in rows]
 
     too_many = []
-    for batch_id, share in shares.items():
-        if share > max_share:
-            too_many.append(f"batch {batch_id} has {share:.2%} rejected rows")
+    for batch in shares:
+        if batch.share > max_share:
+            too_many.append(f"batch {batch.batch_id} has {batch.share:.2%} rejected rows")
 
     if len(too_many) > 0:
-        raise QualityGateException(f"{', '.join(too_many)} (limit {max_share:.2%}), silver not written")
+        raise QualityError(f"{', '.join(too_many)} (limit {max_share:.2%}), silver not written")
 
     return shares
 
 
-## KEEP NEWEST
+## (9) KEEP NEWEST
 
 # keep only the newest version per kafka key
 def keep_newest(df_silver: DataFrame) -> DataFrame:
@@ -648,16 +717,6 @@ def keep_newest(df_silver: DataFrame) -> DataFrame:
     return df_newest
 
 
-# rule 0 (all datasets): the message says when it was sent (keep_newest needs it)
-def is_ingest_ts_valid() -> Column:
-    return functions.col("ingest_ts").isNotNull()
-
-
-# rule 0 (all datasets): the message says which batch it belongs to (the quality gate needs it)
-def is_batch_id_valid() -> Column:
-    return functions.col("batch_id").isNotNull()
-
-
 def main() -> int:
     try:
         env = validate_env()
@@ -668,25 +727,23 @@ def main() -> int:
         quarantine_path = f"{env.quarantine_base_dir}/{dataset}"
 
         spark = SparkSession.builder.appName(f"bronze_to_silver_{dataset}").getOrCreate()
-        spark.sparkContext.setLogLevel("WARN")
 
         df_bronze = read_bronze(spark, bronze_path)
 
-        # parse, then check the rules
+        # parse, then check the rules (dataset is already checked by read_dataset_from_cli)
         if dataset == "airports":
             df_parsed = convert_airports_to_silver(df_bronze)
             df_newest = keep_newest(df_parsed)
-            df_checked = validate_airports_df(df_newest)
+            df_checked = validate_airports(df_newest)
         elif dataset == "aircrafts":
             df_parsed = convert_aircrafts_to_silver(df_bronze)
             df_newest = keep_newest(df_parsed)
-            df_checked = validate_aircrafts_df(df_newest)
+            df_checked = validate_aircrafts(df_newest)
         elif dataset == "flights":
-            # flights need the time zones from silver/airports
             df_airports = spark.read.parquet(f"{env.silver_base_dir}/airports")
             df_parsed = convert_flights_to_silver(df_bronze)
             df_newest = keep_newest(df_parsed)
-            df_checked = validate_flights_df(add_time_zones(df_newest, df_airports))
+            df_checked = validate_flights(add_time_zones(df_newest, df_airports))
         else:
             raise UsageError(f"unknown dataset '{dataset}'! {'|'.join(DATASETS)}")
 
@@ -697,14 +754,15 @@ def main() -> int:
 
         # quality gate (flights only): too many rejected rows in a month stops the run before silver
         if dataset == "flights":
-            shares = check_quarantine_share(df_checked, env.max_quarantine_share)
-            print(f"bronze_to_silver: {dataset}: rejected share per batch {shares}")
+            shares = check_rejcection_share(df_checked, env.max_quarantine_share)
+            shares_text = ", ".join(f"{batch.batch_id} {batch.share:.2%}" for batch in shares)
+            print(f"bronze_to_silver: {dataset}: rejected share per batch {shares_text}")
 
         if dataset == "airports":
             store_airports_silver(df_checked, silver_path)
         elif dataset == "aircrafts":
             store_aircrafts_silver(df_checked, silver_path)
-        else:
+        elif dataset == "flights":
             store_flights_silver(df_checked, silver_path)
 
         # number of rows per reject_reason (None = good rows)
@@ -712,14 +770,14 @@ def main() -> int:
         counts = {row["reject_reason"]: row["count"] for row in rows}
 
         bronze_rows = df_bronze.count()
-        # count what was really written (airports drop duplicate iata, aircrafts join acftref into master)
+        # count what was really written
         silver_rows = spark.read.parquet(silver_path).count()
         rejected = {reason: num for reason, num in counts.items() if reason is not None}
-        print(f"bronze_to_silver: {dataset}: {bronze_rows} bronze rows, {silver_rows} written to {silver_path}, "
-              f"{sum(rejected.values())} rejected {rejected}")
-
         quarantine_rows = sum(rejected.values())
-        print(f"bronze_to_silver: {dataset}: {quarantine_rows} written to {quarantine_path}")
+        spark.stop()
+
+        print(f"bronze_to_silver: {dataset}: {bronze_rows} bronze rows, {silver_rows} written to {silver_path}, "
+              f"{quarantine_rows} written to {quarantine_path} {rejected}")
 
         return os.EX_OK
 
@@ -727,13 +785,13 @@ def main() -> int:
         print(f"usage error: {e}")
         return os.EX_USAGE
 
-    except QualityGateException as e:
-        print(f"quality gate failed: {e}")
-        return os.EX_DATAERR
-
-    except ValueError as e:
+    except ConfigError as e:
         print(f"invalid .env file: {e}")
         return os.EX_CONFIG
+
+    except QualityError as e:
+        print(f"quality gate failed: {e}")
+        return os.EX_DATAERR
 
     except Exception as e:
         print(f"error running bronze_to_silver: {e}")

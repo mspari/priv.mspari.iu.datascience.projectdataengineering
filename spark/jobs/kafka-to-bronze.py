@@ -4,8 +4,7 @@ import os
 import sys
 from dataclasses import dataclass
 
-from pyspark.sql import DataFrame, SparkSession
-from pyspark.sql import functions
+from pyspark.sql import DataFrame, SparkSession, functions
 
 # datasets that can be copied, each has its topic <dataset>.raw
 DATASETS = [
@@ -22,7 +21,13 @@ class EnvConfig:
     bronze_base_dir: str
 
 
+# invalid usage of the script (i.e. missing or invalid command line argument)
 class UsageError(ValueError):
+    pass
+
+
+# missing or invalid value in the .env file
+class ConfigError(Exception):
     pass
 
 
@@ -30,25 +35,24 @@ class UsageError(ValueError):
 def validate_env() -> EnvConfig:
     kafka_address = os.environ.get("KAFKA_ADDRESS")
     if not kafka_address:
-        raise ValueError("KAFKA_ADDRESS not set in .env file")
+        raise ConfigError("KAFKA_ADDRESS not set in .env file")
 
-    checkpoint_root = os.environ.get("CHECKPOINT_BASE_DIR")
-    if not checkpoint_root:
-        raise ValueError("CHECKPOINT_BASE_DIR not set in .env file")
+    checkpoint_base_dir = os.environ.get("CHECKPOINT_BASE_DIR")
+    if not checkpoint_base_dir:
+        raise ConfigError("CHECKPOINT_BASE_DIR not set in .env file")
 
-    bronze_root = os.environ.get("BRONZE_BASE_DIR")
-    if not bronze_root:
-        raise ValueError("BRONZE_BASE_DIR not set in .env file")
+    bronze_base_dir = os.environ.get("BRONZE_BASE_DIR")
+    if not bronze_base_dir:
+        raise ConfigError("BRONZE_BASE_DIR not set in .env file")
 
     return EnvConfig(
         kafka_address=kafka_address,
-        checkpoint_base_dir=checkpoint_root,
-        bronze_base_dir=bronze_root
+        checkpoint_base_dir=checkpoint_base_dir,
+        bronze_base_dir=bronze_base_dir
     )
 
 
-# read the dataset from command line
-# format: kafka-to-bronze.py <dataset>
+# read dataset from command line (i.e. flights)
 def read_dataset_from_cli() -> str:
     usage = f"usage: kafka-to-bronze.py {'|'.join(DATASETS)}"
 
@@ -66,16 +70,18 @@ def read_dataset_from_cli() -> str:
 def read_topic_from_kafka(spark: SparkSession,
                           kafka_address: str,
                           kafka_topic: str) -> DataFrame:
-    df_results = (
+    df_messages = (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", kafka_address)
         .option("subscribe", kafka_topic)
+        # stop if messages were deleted (retention) before they were copied
         .option("failOnDataLoss", "true")
+        # first run: start at the first message, afterwards the checkpoint knows where to continue
         .option("startingOffsets", "earliest")
         .load()
     )
 
-    return df_results
+    return df_messages
 
 
 # message as text + where it came from in kafka
@@ -83,14 +89,15 @@ def convert_to_bronze(df_messages: DataFrame) -> DataFrame:
     df_bronze = df_messages.select(
         functions.col("key").cast("string").alias("key"),
         functions.col("value").cast("string").alias("value"),
-        "partition",
-        "offset",
-        functions.col("timestamp").alias("kafka_timestamp"),
+        functions.col("partition").alias("partition"),
+        functions.col("offset").alias("offset"),
+        functions.col("timestamp").alias("kafka_timestamp")
     )
+
     return df_bronze
 
 
-# write parquet into bronze
+# write parquet into bronze, returns number of rows written
 def store_bronze(df_bronze: DataFrame,
                  bronze_path: str,
                  checkpoint_path: str) -> int:
@@ -98,9 +105,11 @@ def store_bronze(df_bronze: DataFrame,
         df_bronze.writeStream.format("parquet")
         .option("path", bronze_path)
         .option("checkpointLocation", checkpoint_path)
+        # read all new messages, then stop (batch instead of endless stream)
         .trigger(availableNow=True)
         .start()
     )
+
     # wait for stream to finish
     query.awaitTermination()
 
@@ -119,12 +128,13 @@ def main() -> int:
         checkpoint_path = f"{env.checkpoint_base_dir}/{dataset}"
 
         spark = SparkSession.builder.appName(f"kafka_to_bronze_{dataset}").getOrCreate()
-        spark.sparkContext.setLogLevel("WARN")
 
         df_messages = read_topic_from_kafka(spark, env.kafka_address, kafka_topic)
         df_bronze = convert_to_bronze(df_messages)
 
         num_rows = store_bronze(df_bronze, bronze_path, checkpoint_path)
+        spark.stop()
+
         print(f"kafka_to_bronze: {dataset}: {num_rows} messages written to {bronze_path}")
 
         return os.EX_OK
@@ -133,7 +143,7 @@ def main() -> int:
         print(f"usage error: {e}")
         return os.EX_USAGE
 
-    except ValueError as e:
+    except ConfigError as e:
         print(f"invalid .env file: {e}")
         return os.EX_CONFIG
 
