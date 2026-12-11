@@ -1,7 +1,6 @@
 # Project Data Engineering (DLMDSEDE02): US flight delays, batch data backend
 
-This project builds a batch data backend using Docker containers (configured via Docker Compose as IaC in a Git repo)
-for an ML app that predicts US flight delays.
+This project builds a batch data backend using Docker containers (configured via Docker Compose as IaC in a Git repo) for an ML app that predicts US flight delays.
 
 ## Requirements
 
