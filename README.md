@@ -1,11 +1,40 @@
-# priv.mspari.iu.datascience.projectdataengineering
+# Project Data Engineering (DLMDSEDE02): US flight delays, batch data backend
 
-DLMDSEDE02 Project Data Engineering (IU): batch pipeline for US flight-delay ML - Kafka, Spark, S3 data lake,
-ClickHouse, Airflow
+This project builds a batch data backend using Docker containers (configured via Docker Compose as IaC in a Git repo)
+for an ML app that predicts US flight delays.
+
+## Requirements
+
+- Docker Desktop (tested on macOS) with about 10 GB of memory for Docker
+- Free local ports 8080, 8090, 8100, 8110, 8120
+
+## How to run it
+
+```bash
+docker compose --profile '*' build
+docker compose up -d
+```
+
+Airflow needs 1-2 minutes until http://localhost:8120 answers (login: `admin`, password: `changeme`) and can be used to
+track the progress of the DAGs (Directed Acyclic Graphs) that run the data flow.
+
+Once finished, results are available in ClickHouse http://localhost:8110/play (login: `admin`, password: `changeme`):
+
+```sql
+SELECT gold_version, count()
+FROM machinelearning.training
+GROUP BY gold_version
+```
+
+### Shorter run
+
+By default Airflow processes all 24 months (July 2024 - June 2026) and 8 quarters. For a shorter run, set an
+earlier `end_date` in `airflow/dags/pipeline.py`, e.g. 8 months and 2 quarters (2024-Q3, 2024-Q4):
+
+- `flights_monthly`: `end_date=datetime(2025, 2, 1)`
+- `gold_quarterly`: `end_date=datetime(2024, 10, 1)`
 
 ## Web UIs
-
-Bound to `127.0.0.1` only. Host ports go up in steps of 10, following the data flow.
 
 | Service           | URL                                                |
 |-------------------|----------------------------------------------------|
@@ -17,32 +46,19 @@ Bound to `127.0.0.1` only. Host ports go up in steps of 10, following the data f
 
 ## Manual runs
 
-Airflow orchestrates the pipeline. The commands below run single steps by hand, e.g. for testing or debugging.
+Single steps by hand, e.g. for testing or debugging.
 
-### Build images
+### Build custom images
 
-Builds all custom images, including the ones behind a profile (ingest). Run it again after changing a Dockerfile,
-`spark/spark-defaults.conf` or an ingest script (the ingest scripts are copied into their images; the Spark jobs are
-mounted, so they need no rebuild).
+Builds all custom images (incl. profiles). Needed before the first start and after Dockerfile changes.
 
 ```bash
 docker compose --profile '*' build
 ```
 
-### Start the stack
+### Cleanup & Start the stack
 
-Starts all services without a profile (Kafka, Kafka UI, RustFS, Spark, ClickHouse, Airflow, ...). `docker compose run`
-only starts the given service and its dependencies, so start the stack first. The long-running services restart by
-themselves after a restart of Docker.
-
-```bash
-docker compose up -d
-```
-
-### Cleanup (fresh start)
-
-Removes all containers **and volumes** (Kafka messages, data lake, ClickHouse, Airflow state), then starts the stack
-again.
+Removes all containers and volumes (= all data), then starts all services without a profile.
 
 ```bash
 docker compose down -v && docker compose up -d
@@ -50,11 +66,7 @@ docker compose down -v && docker compose up -d
 
 ### Ingest (flights, airports, aircrafts)
 
-Reads the source files and sends each row as a message to Kafka. The flights ingest takes a month (`YYYY-MM`) as
-argument.
-
-The ingest services (manual and Airflow) read from the volume `ingest-data`, which `data-init` fills with a copy of
-`./data`. After adding or changing files in `./data`, copy them again with `docker compose up data-init`.
+Sends each row of the source files to Kafka. Flights takes a month (`YYYY-MM`).
 
 ```bash
 docker compose run --rm --name ingest-flights ingest-flights 2024-07
@@ -64,6 +76,8 @@ docker compose run --rm --name ingest-aircrafts ingest-aircrafts
 
 ### Spark job: Kafka → bronze
 
+Copies all new Kafka messages of a dataset 1:1 into bronze.
+
 ```bash
 docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-to-bronze.py flights
 docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-to-bronze.py airports
@@ -72,7 +86,7 @@ docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/kafka-t
 
 ### Spark job: bronze → silver
 
-Airports and aircrafts run before flights.
+Checks one dataset and writes the valid rows into silver. Flights need `silver/airports`, so they run last.
 
 ```bash
 docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-to-silver.py airports
@@ -82,7 +96,7 @@ docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/bronze-
 
 ### Spark job: silver → gold
 
-Takes a quarter (`YYYY-QN`) as argument.
+Builds one gold version (`YYYY-QN`): all flights up to the end of the quarter.
 
 ```bash
 docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/silver-to-gold.py 2024-Q4
@@ -90,8 +104,7 @@ docker compose run --rm --name spark-submit spark-submit /opt/spark/jobs/silver-
 
 ### ClickHouse: gold → ClickHouse
 
-Loads one gold version (`YYYY-QN`) into ClickHouse. Both tables are loaded and checked first, then they go live
-together. `rollback` switches back to the version that was live before. Runs inside the Airflow container.
+Loads one gold version (`YYYY-QN`) and switches both tables live together. `rollback` restores the previous one.
 
 ```bash
 docker compose exec airflow python /opt/airflow/clickhouse/load-gold.py all 2024-Q4
@@ -100,7 +113,7 @@ docker compose exec airflow python /opt/airflow/clickhouse/load-gold.py rollback
 
 ### DuckDB (query the data lake)
 
-Opens a SQL prompt with read-only access to all buckets in RustFS. Leave it with `.quit`.
+Opens a read-only SQL prompt on RustFS.
 
 ```bash
 docker compose run --rm duckdb
@@ -111,7 +124,12 @@ SELECT *
 FROM 's3://gold/**/*.parquet' LIMIT 10;
 ```
 
-## Note on AI use
+## Data sources
 
-This project was designed and implemented by myself.
-AI tools (mainly Claude Opus 5.5) were used as assistance for research, code improvements and reviews.
+- Flights: U.S. DOT, Bureau of Transportation Statistics, Marketing Carrier On-Time Performance (public domain)
+- Aircrafts: FAA Aircraft Registration Database (public domain)
+- Airports: OpenFlights airports.dat, Open Database License (ODbL)
+
+## Note on AI use 🤖
+
+Developed with the help of AI tools (mainly Claude Opus 5.5) for research, code improvements, debugging and reviews.
