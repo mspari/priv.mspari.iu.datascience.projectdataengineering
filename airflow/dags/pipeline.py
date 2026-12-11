@@ -1,6 +1,6 @@
 # goal: dags for bootstrap (reference data once), flights_monthly (one month), gold_quarterly (one gold version)
 # executed by: airflow
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow.providers.docker.operators.docker import DockerOperator
 from airflow.providers.standard.operators.bash import BashOperator
@@ -30,6 +30,9 @@ DEFAULT_ARGS = {
 # templates: airflow fills them in when the task runs (each run has its own logical date)
 MONTH = "{{ ds[:7] }}"
 QUARTER = "{{ get_quarter(logical_date) }}"
+
+# bootstrap's only run (schedule "@once" -> logical date = its start_date)
+BOOTSTRAP_DATE = datetime(2024, 7, 1, tzinfo=timezone.utc)
 
 
 ## TASKS
@@ -88,8 +91,10 @@ def get_quarter(logical_date: datetime) -> str:
 
 ## DAGS
 
-# the reference data, once on an empty lake (every monthly run needs silver/airports), started by hand
-@dag(schedule=None,
+# the reference data, once on an empty lake
+@dag(schedule="@once",
+     start_date=BOOTSTRAP_DATE,
+     is_paused_upon_creation=False,
      template_searchpath=TEMPLATE_SEARCHPATH,
      default_args=DEFAULT_ARGS)
 def bootstrap():
@@ -102,15 +107,26 @@ def bootstrap():
      start_date=datetime(2024, 7, 1),
      end_date=datetime(2026, 6, 1),
      catchup=True,
+     is_paused_upon_creation=False,
      max_active_runs=1,
      template_searchpath=TEMPLATE_SEARCHPATH,
      default_args=DEFAULT_ARGS)
 def flights_monthly():
+    wait_for_bootstrap = ExternalTaskSensor(
+        task_id="wait_for_bootstrap",
+        external_dag_id="bootstrap",
+        execution_date_fn=lambda *_: BOOTSTRAP_DATE,
+        allowed_states=["success"],
+        failed_states=["failed"],
+        mode="reschedule",
+        poke_interval=60
+    )
+
     ingest_flights = create_ingest_task("flights", [MONTH])
     kafka_to_bronze = create_spark_task("kafka_to_bronze", "kafka-to-bronze.py", ["flights"])
     bronze_to_silver = create_spark_task("bronze_to_silver", "bronze-to-silver.py", ["flights"])
 
-    ingest_flights >> kafka_to_bronze >> bronze_to_silver
+    wait_for_bootstrap >> ingest_flights >> kafka_to_bronze >> bronze_to_silver
 
 
 # one run per quarter, it starts when the quarter is over
@@ -118,6 +134,7 @@ def flights_monthly():
      start_date=datetime(2024, 7, 1),
      end_date=datetime(2026, 6, 1),
      catchup=True,
+     is_paused_upon_creation=False,
      max_active_runs=1,
      # makes get_quarter usable in the templates (QUARTER)
      user_defined_macros={"get_quarter": get_quarter},
