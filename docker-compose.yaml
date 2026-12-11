@@ -408,20 +408,20 @@ services:
       retries: 10
       start_period: 10s
 
-  # TODO review
+  # [BASE-CONTAINER] orchestration
   # airflow in one container: web ui, scheduler and dag processor
   # => http://localhost:8120
   airflow:
+    container_name: airflow
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
+    # use custom image built from ./airflow/Dockerfile (airflow + spark client)
     build:
       context: ./airflow
-      # TODO review
       # build the spark image first: the airflow image copies spark from it
       additional_contexts:
         dlmdsede02/spark:1.0: "service:spark-master"
     image: dlmdsede02/airflow:1.0
-    container_name: airflow
-    # start again after a restart of docker (unless stopped by hand)
-    restart: unless-stopped
     depends_on:
       kafka-init:
         condition: service_completed_successfully
@@ -433,52 +433,64 @@ services:
         condition: service_started
       spark-worker-2:
         condition: service_started
-    # TODO review
-    # create the database, the pool "spark" (one spark job at a time), then start airflow
+      clickhouse:
+        condition: service_healthy
     command: [ "bash", "-c", "airflow db migrate && airflow pools set spark 1 'one spark job at a time' && airflow standalone" ]
     env_file:
       - ./spark/.env
       - ./clickhouse/.env
     environment:
-      # TODO review
+      # rustfs key of the spark jobs
       AWS_ACCESS_KEY_ID: ${RUSTFS_SPARK_ACCESS_KEY:?set in .env}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SPARK_SECRET_KEY:?set in .env}
-      # TODO review
+      # admin user of clickhouse
       CLICKHOUSE_ADMIN_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
       CLICKHOUSE_ADMIN_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:?set in .env}
+    volumes:
+      # store airflow data, so it survives "docker compose down"
+      - type: volume
+        source: airflow-data
+        target: /opt/airflow
+      # login for the web ui (user: password)
+      # -> airflow can't read it from the environment
+      - type: bind
+        source: ./airflow/passwords.json
+        target: /opt/airflow/simple_auth_manager_passwords.json.generated
+      # the dags of the pipeline
+      - type: bind
+        source: ./airflow/dags
+        target: /opt/airflow/dags
+        read_only: true
+      # docker socket: airflow starts the ingest containers next to itself
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+      # the spark jobs (sent to the cluster with spark-submit)
+      - type: bind
+        source: ./spark/jobs
+        target: /opt/spark/jobs
+        read_only: true
+      # the .env files of the ingest services
+      - type: bind
+        source: ./ingest
+        target: /opt/airflow/ingest
+        read_only: true
+      # load the gold stage into clickhouse
+      - type: bind
+        source: ./clickhouse
+        target: /opt/airflow/clickhouse
+        read_only: true
     ports:
       - target: 8080
         published: 8120
         host_ip: 127.0.0.1
         protocol: tcp
-    volumes:
-      - type: volume
-        source: airflow-data
-        target: /opt/airflow
-      - type: bind
-        # TODO review
-        source: ./airflow/passwords.json
-        target: /opt/airflow/simple_auth_manager_passwords.json.generated
-      - type: bind
-        source: ./airflow/dags
-        target: /opt/airflow/dags
-        read_only: true
-      - type: bind
-        # TODO review
-        source: /var/run/docker.sock
-        target: /var/run/docker.sock
-      - type: bind
-        source: ./spark/jobs
-        target: /opt/spark/jobs
-        read_only: true
-      - type: bind
-        source: ./ingest
-        target: /opt/airflow/ingest
-        read_only: true
-      - type: bind
-        source: ./clickhouse
-        target: /opt/airflow/clickhouse
-        read_only: true
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -O- http://127.0.0.1:8080/api/v2/monitor/health" ]
+      interval: 10s
+      timeout: 15s
+      retries: 10
+      start_period: 30s
 
 # default network with a fixed name
 networks:
