@@ -5,7 +5,8 @@ for an ML app that predicts US flight delays.
 
 ## Requirements
 
-- Docker Desktop (tested on macOS) with about 10 GB of memory for Docker
+- Docker Desktop (tested on macOS) with at least 12 GB of memory for Docker
+- About 10 GB of free disk space (the first build downloads about 3 GB)
 - Free local ports 8080, 8090, 8100, 8110, 8120
 
 ## How to run it
@@ -18,6 +19,9 @@ docker compose up -d
 Airflow needs 1-2 minutes until http://localhost:8120 answers (login: `admin`, password: `changeme`) and can be used to
 track the progress of the DAGs (Directed Acyclic Graphs) that run the data flow.
 
+Airflow starts the pipeline by itself: `bootstrap` once, then all 24 months and 8 quarters, one after the other.
+It is finished when `gold_quarterly` shows 8 successful runs.
+
 Once finished, results are available in ClickHouse http://localhost:8110/play (login: `admin`, password: `changeme`):
 
 ```sql
@@ -29,24 +33,25 @@ GROUP BY gold_version
 ### Shorter run
 
 By default Airflow processes all 24 months (July 2024 - June 2026) and 8 quarters. For a shorter run, set an
-earlier `end_date` in `airflow/dags/pipeline.py`, e.g. 8 months and 2 quarters (2024-Q3, 2024-Q4):
+earlier `end_date` in `airflow/dags/pipeline.py` **before** `docker compose up -d`, e.g. 8 months and 2 quarters
+(2024-Q3, 2024-Q4):
 
 - `flights_monthly`: `end_date=datetime(2025, 2, 1)`
 - `gold_quarterly`: `end_date=datetime(2024, 10, 1)`
 
 ## Web UIs
 
-| Service           | URL                                                |
-|-------------------|----------------------------------------------------|
-| Kafka UI          | http://localhost:8080/ui/clusters/kafka/all-topics |
-| RustFS console    | http://localhost:8090/rustfs/console/browser/      |
-| Spark master      | http://localhost:8100                              |
-| ClickHouse (play) | http://localhost:8110/play                         |
-| Airflow           | http://localhost:8120                              |
-
+| Service           | URL                                                | Login                |
+|-------------------|----------------------------------------------------|----------------------|
+| Kafka UI          | http://localhost:8080/ui/clusters/kafka/all-topics | -                    |
+| RustFS console    | http://localhost:8090/rustfs/console/browser/      | `admin` / `changeme` |
+| Spark master      | http://localhost:8100                              | -                    |
+| ClickHouse        | http://localhost:8110/play                         | `admin` / `changeme` |
+| Airflow           | http://localhost:8120                              | `admin` / `changeme` |
 ## Manual runs
 
-Single steps by hand, e.g. for testing or debugging.
+Single steps by hand, e.g. for testing or debugging. Airflow starts the whole pipeline on `docker compose up -d`, so
+run single steps only after it has finished, or after pausing all three DAGs in the Airflow UI.
 
 ### Build custom images
 
@@ -120,8 +125,7 @@ docker compose run --rm duckdb
 ```
 
 ```sql
-SELECT *
-FROM 's3://gold/**/*.parquet' LIMIT 10;
+SELECT gold_version, count(*) FROM 's3://gold/training/**/*.parquet' GROUP BY gold_version ORDER BY gold_version;
 ```
 
 ## Data sources
