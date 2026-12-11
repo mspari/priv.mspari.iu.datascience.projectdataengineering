@@ -10,7 +10,7 @@ from docker.types import Mount
 
 # the images and the network from docker-compose.yaml (fixed names, independent of the project name)
 INGEST_IMAGE = "dlmdsede02/ingest-{dataset}:1.0"
-NETWORK = "dlmdsede02"
+NETWORK = "dlmdsede02-flights-mspari"
 
 # reference datasets: silver/airports is needed by every monthly run (time zones)
 REFERENCE_DATASETS = [

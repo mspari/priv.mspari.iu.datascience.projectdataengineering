@@ -480,11 +480,10 @@ services:
         target: /opt/airflow/clickhouse
         read_only: true
 
-# TODO review
-# default network with a fixed name: airflow starts the ingest containers in it (NETWORK in pipeline.py)
+# default network with a fixed name
 networks:
   default:
-    name: dlmdsede02
+    name: dlmdsede02-flights-mspari
 
 # named volumes: managed by Docker, outside the containers
 volumes:
@@ -494,9 +493,7 @@ volumes:
     name: ingest-data
   rustfs-data:
     name: rustfs-data
-  # TODO review
   clickhouse-data:
     name: clickhouse-data
-  # TODO review
   airflow-data:
     name: airflow-data
