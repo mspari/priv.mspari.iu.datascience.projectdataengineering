@@ -7,6 +7,8 @@ services:
   # ingest services send messages to kafka, which are then read by the spark jobs (kafka -> bronze)
   kafka:
     container_name: kafka
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     # https://hub.docker.com/r/apache/kafka
     image: apache/kafka:4.4.0
     # -> once one KAFKA_ param is set, defaults are disabled and must be set explicitly
@@ -64,6 +66,8 @@ services:
   # => http://localhost:8080/ui/clusters/kafka/all-topics
   kafka-ui:
     container_name: kafka-ui
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     # https://github.com/kafbat/kafka-ui
     image: kafbat/kafka-ui:v1.5.0
     depends_on:
@@ -167,6 +171,8 @@ services:
   # => http://localhost:8090/rustfs/console/browser/
   rustfs:
     container_name: rustfs
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     # https://docs.rustfs.com/en/installation/container/docker
     image: rustfs/rustfs:1.0.4
     environment:
@@ -256,6 +262,8 @@ services:
   # => http://localhost:8100
   spark-master:
     container_name: spark-master
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     # use custom image built from ./spark/Dockerfile
     # -> workers, spark-submit and airflow use the same image, so it's only built here
     build: ./spark
@@ -280,6 +288,8 @@ services:
   # runs the executors of the spark jobs (the actual work)
   spark-worker-1:
     container_name: spark-worker-1
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     # use the image built by spark-master
     image: dlmdsede02/spark:1.0
     pull_policy: never
@@ -299,6 +309,8 @@ services:
   # runs the executors of the spark jobs (the actual work)
   spark-worker-2:
     container_name: spark-worker-2
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     # use the image built by spark-master
     image: dlmdsede02/spark:1.0
     pull_policy: never
@@ -351,6 +363,8 @@ services:
     # https://clickhouse.com/docs/clickstack/deployment/docker-compose
     image: clickhouse/clickhouse-server:26.8
     container_name: clickhouse
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     environment:
       # TODO review
       CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:?set in .env}
@@ -405,6 +419,8 @@ services:
         dlmdsede02/spark:1.0: "service:spark-master"
     image: dlmdsede02/airflow:1.0
     container_name: airflow
+    # start again after a restart of docker (unless stopped by hand)
+    restart: unless-stopped
     depends_on:
       kafka-init:
         condition: service_completed_successfully

@@ -29,6 +29,16 @@ mounted, so they need no rebuild).
 docker compose --profile '*' build
 ```
 
+### Start the stack
+
+Starts all services without a profile (Kafka, Kafka UI, RustFS, Spark, ClickHouse, Airflow, ...). `docker compose run`
+only starts the given service and its dependencies, so start the stack first. The long-running services restart by
+themselves after a restart of Docker.
+
+```bash
+docker compose up -d
+```
+
 ### Cleanup (fresh start)
 
 Removes all containers **and volumes** (Kafka messages, data lake, ClickHouse, Airflow state), then starts the stack
